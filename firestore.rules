@@ -19,5 +19,64 @@ service cloud.firestore {
     match /wastes/{id}   { allow read, delete: if sharedLedger(); allow create: if sharedLedger() && validCreate(); allow update: if sharedLedger() && keepsCreator(); }
     match /waste/{id}    { allow read, delete: if sharedLedger(); allow create: if sharedLedger() && validCreate(); allow update: if sharedLedger() && keepsCreator(); }
     match /invoices/{id} { allow read, delete: if sharedLedger(); allow create: if sharedLedger() && validCreate(); allow update: if sharedLedger() && keepsCreator(); }
+
+    // 5. فواتير التصريف (consignment section): its own collections, same two family accounts.
+    //    Barcodes and document numbers come from counters that only move forward by one, and each
+    //    record must be written in the same transaction that bumps its counter, so numbers are unique.
+    function cnCounter(name) { return /databases/$(database)/documents/consignmentCounters/$(name); }
+    function cnPriorLast(name) { return exists(cnCounter(name)) ? get(cnCounter(name)).data.last : 0; }
+    function cnTakesNext(name, seq) { return seq is int && getAfter(cnCounter(name)).data.last == seq && cnPriorLast(name) == seq - 1; }
+    function cnConsignment(id) { return /databases/$(database)/documents/consignments/$(id); }
+
+    match /consignmentCounters/{name} {
+      allow read: if sharedLedger();
+      allow create: if sharedLedger() && name in ['barcode', 'consignment', 'delivery', 'sold', 'return']
+        && request.resource.data.keys().hasOnly(['last', 'updatedAt']) && request.resource.data.last == 1;
+      allow update: if sharedLedger() && request.resource.data.keys().hasOnly(['last', 'updatedAt'])
+        && request.resource.data.last == resource.data.last + 1;
+      allow delete: if false;
+    }
+    match /consignmentProducts/{barcode} {
+      allow read: if sharedLedger();
+      allow create: if sharedLedger() && validCreate()
+        && request.resource.data.barcode == barcode
+        && cnTakesNext('barcode', request.resource.data.seq)
+        && barcode.matches('^628100' + string(100000 + request.resource.data.seq) + '[0-9]$')
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.price is number && request.resource.data.price >= 0;
+      allow update: if sharedLedger() && keepsCreator()
+        && request.resource.data.barcode == resource.data.barcode && request.resource.data.seq == resource.data.seq
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.price is number && request.resource.data.price >= 0;
+      allow delete: if sharedLedger();
+    }
+    match /consignments/{id} {
+      allow read: if sharedLedger();
+      allow create: if sharedLedger() && validCreate()
+        && cnTakesNext('consignment', request.resource.data.seq)
+        && request.resource.data.lines is list && request.resource.data.lines.size() > 0 && request.resource.data.lines.size() <= 400
+        && request.resource.data.customerName is string && request.resource.data.customerName.size() > 0
+        && existsAfter(/databases/$(database)/documents/consignmentInvoices/$(request.resource.data.lastInvoiceId));
+      // Quantities only change together with a new sold/return invoice written in the same transaction.
+      allow update: if sharedLedger() && keepsCreator()
+        && request.resource.data.seq == resource.data.seq && request.resource.data.number == resource.data.number
+        && request.resource.data.customerName == resource.data.customerName
+        && request.resource.data.lines.size() == resource.data.lines.size()
+        && request.resource.data.lastInvoiceId != resource.data.lastInvoiceId
+        && existsAfter(/databases/$(database)/documents/consignmentInvoices/$(request.resource.data.lastInvoiceId))
+        && !exists(/databases/$(database)/documents/consignmentInvoices/$(request.resource.data.lastInvoiceId));
+      allow delete: if sharedLedger();
+    }
+    match /consignmentInvoices/{id} {
+      allow read: if sharedLedger();
+      allow create: if sharedLedger() && validCreate()
+        && request.resource.data.type in ['delivery', 'sold', 'return']
+        && cnTakesNext(request.resource.data.type, request.resource.data.seq)
+        && existsAfter(cnConsignment(request.resource.data.consignmentId))
+        && getAfter(cnConsignment(request.resource.data.consignmentId)).data.lastInvoiceId == id;
+      allow update: if false;
+      // Invoices are removed only together with their consignment.
+      allow delete: if sharedLedger() && !existsAfter(cnConsignment(resource.data.consignmentId));
+    }
   }
 }

@@ -8,7 +8,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "node --test tests/unit/*.test.ts",
+    "test:rules": "bash tests/emulator/run.sh",
+    "test:e2e": "cd tests/e2e && npm i --silent && node consignment.e2e.mjs"
   },
   "dependencies": {
     "@google/genai": "^1.29.0",

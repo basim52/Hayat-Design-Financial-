@@ -1,0 +1,7 @@
+{
+  "name": "hayat-consignment-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node consignment.e2e.mjs" },
+  "devDependencies": { "playwright-core": "^1.65.1" }
+}
