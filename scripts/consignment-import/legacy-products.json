@@ -1,0 +1,18 @@
+[
+  { "order": 1,  "name": "ستيكر",               "description": "ستيكر A5 لتزيين الدفاتر",     "barcode": "6281001000128", "price": 3.5, "nameEn": "Sticker",               "descEn": "A5 sticker for decorating notebooks" },
+  { "order": 2,  "name": "تعليقة باب",          "description": "تعليقة باب مميزة 19 سم",       "barcode": "6281001000111", "price": 15,  "nameEn": "Door Hanger",           "descEn": "Special door hanger, 19 cm" },
+  { "order": 3,  "name": "فاصل كتاب",           "description": "فاصل خشب للكتاب كرتوني",       "barcode": "6281001000104", "price": 5,   "nameEn": "Bookmark",              "descEn": "Wood-look cardboard bookmark" },
+  { "order": 4,  "name": "سورة",                "description": "سورة الفلق 30 × 20",           "barcode": "6281001000309", "price": 30,  "nameEn": "Surah Plaque",          "descEn": "Surah Al-Falaq, 30 × 20" },
+  { "order": 5,  "name": "تفعيل اللون",         "description": "كروت تفعيل الألوان 10 قطع",    "barcode": "6281001000293", "price": 16,  "nameEn": "Color Activity",        "descEn": "Coloring activity cards, 10 pcs" },
+  { "order": 6,  "name": "برنسيسة العيد",       "description": "لوحة خشبية 10 سم",             "barcode": "6281001000067", "price": 10,  "nameEn": "Eid Princess",          "descEn": "Wooden plaque, 10 cm" },
+  { "order": 7,  "name": "اوتفيت العيد",        "description": "لوحة خشبية 13 سم",             "barcode": "6281001000074", "price": 10,  "nameEn": "Eid Outfit",            "descEn": "Wooden plaque, 13 cm" },
+  { "order": 8,  "name": "كرت عيدية",           "description": "كروت عيدية 6",                 "barcode": "6281001000081", "price": 12,  "nameEn": "Eidiya Card",           "descEn": "Eidiya gift cards (6)" },
+  { "order": 9,  "name": "كشخة العيد",          "description": "لوحة خشبية 10 سم",             "barcode": "6281001000050", "price": 10,  "nameEn": "Eid Glam",              "descEn": "Wooden plaque, 10 cm" },
+  { "order": 10, "name": "ستايل العيد",         "description": "لوحة خشبية 8 سم",              "barcode": "6281001000043", "price": 10,  "nameEn": "Eid Style",             "descEn": "Wooden plaque, 8 cm" },
+  { "order": 11, "name": "ليقو",                "description": "",                              "barcode": "6281001000098", "price": 10,  "nameEn": "Lego",                  "descEn": "" },
+  { "order": 12, "name": "عيدكم سعيد",          "description": "لوحة خشبية 20 سم",             "barcode": "6281001000012", "price": 20,  "nameEn": "Happy Eid",             "descEn": "Wooden plaque, 20 cm" },
+  { "order": 13, "name": "في بيتنا قرقيعان",    "description": "لوحة خشبية 23 سم",             "barcode": "6281001000029", "price": 25,  "nameEn": "Gergean at Our Home",   "descEn": "Wooden plaque, 23 cm" },
+  { "order": 14, "name": "انت عيدي",            "description": "لوحة خشبية صغيرة مقاس 10",     "barcode": "6281001000036", "price": 10,  "nameEn": "You Are My Eid",        "descEn": "Small wooden plaque, size 10" },
+  { "order": 15, "name": "فاصل قرآن",           "description": "فاصل خشبي مع هدب",             "barcode": "6281100123456", "price": 5,   "nameEn": "Quran Bookmark",        "descEn": "Wooden bookmark with tassel" },
+  { "order": 16, "name": "فريشون ناعمة حلاوة",  "description": "لوحة خشبية صغيرة مقاس 10",     "barcode": "6283344556677", "price": 18,  "nameEn": "Soft & Sweet Freshon",  "descEn": "Small wooden plaque, size 10" }
+]

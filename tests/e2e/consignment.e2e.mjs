@@ -1,6 +1,7 @@
 // End-to-end check of «فواتير التصريف» in guest (local) mode on tablet landscape, tablet portrait and phone.
 // Usage: BASE_URL=http://127.0.0.1:4317 OUT=/abs/dir node consignment.e2e.mjs   (needs a built `vite preview`)
 import { chromium } from 'playwright-core';
+import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, existsSync } from 'node:fs';
 import assert from 'node:assert/strict';
@@ -247,6 +248,66 @@ for (const vp of VIEWPORTS) {
       await page.locator('aside').getByText('فواتير التصريف').click();
     });
 
+    await check(`${vp.name}: imported products (existing barcodes) + English invoice & report`, async () => {
+      const legacy = JSON.parse(readFileSync(new URL('../../scripts/consignment-import/legacy-products.json', import.meta.url), 'utf8'));
+      await page.evaluate(list => {
+        const ps = JSON.parse(localStorage.getItem('local_consignment_products') || '[]');
+        for (const p of list) ps.push({ id: p.barcode, barcode: p.barcode, seq: 0, legacy: true, importOrder: p.order, name: p.name, description: p.description, nameEn: p.nameEn, descEn: p.descEn, price: p.price, userId: 'local-guest', createdAt: { seconds: 0, nanoseconds: 0 } });
+        localStorage.setItem('local_consignment_products', JSON.stringify(ps));
+        window.dispatchEvent(new Event('consignmentLocalChanged'));
+      }, legacy);
+      await page.getByTestId('cn-tab-products').click();
+      assert.equal(await page.getByTestId('cn-product-row').count(), 23);
+      assert.equal(await page.getByTestId('cn-legacy-badge').count(), 16);
+      assert.equal(await page.getByTestId('cn-product-row').first().locator('img[data-barcode]').getAttribute('data-barcode'), '6281001000128');
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await shot('11-products-imported', { fullPage: true });
+      // a new product added now skips every body used by an imported code
+      await page.getByTestId('cn-p-name').fill('منتج بعد الاستيراد');
+      await page.getByTestId('cn-p-price').fill('9');
+      await page.getByTestId('cn-p-en-toggle').click();
+      await page.getByTestId('cn-p-name-en').fill('After-import item');
+      await page.getByTestId('cn-product-form').locator('button[type=submit]').click();
+      await page.locator('[data-testid="cn-product-row"] img[data-barcode="6281001000136"]').waitFor({ timeout: 8000 }); // seq 13: bodies 1..12 are taken by imported codes
+      // withdrawal with imported products, printed in English
+      await page.getByTestId('cn-tab-consignments').click();
+      await page.getByTestId('cn-withdraw-btn').click();
+      for (const [code, q] of [['6281001000128', '2'], ['6283344556677', '2'], ['6281100123456', '1']]) {
+        const row = page.getByTestId('cn-withdraw-row').filter({ hasText: code });
+        await row.locator('input[type=checkbox]').check();
+        await row.getByTestId('cn-withdraw-qty').fill(q);
+      }
+      await page.getByTestId('cn-withdraw-submit').click();
+      const doc = page.locator('[data-testid="cn-preview"] [data-testid="cn-invoice-withdraw"]');
+      await doc.waitFor();
+      await page.getByTestId('cn-lang-en').click();
+      await page.locator('[data-testid="cn-preview"] [data-lang="en"]').waitFor();
+      assert.equal(await doc.getAttribute('dir'), 'ltr');
+      assert.equal(await doc.getByTestId('cn-doc-title').innerText(), 'Standalone Withdrawal / Return');
+      const txt = await doc.innerText();
+      for (const w of ['Product', 'Description', 'Barcode', 'Price', 'Qty', 'Total', 'Sold', 'Returned', 'Grand total', 'Sticker', 'Soft & Sweet Freshon', 'Quran Bookmark', 'Al Hayat Library', 'WDR-0002']) assert.ok(txt.includes(w), `missing ${w}`);
+      assert.equal(await doc.getByTestId('cn-total-amount').innerText(), 'SAR 48.00'); // 2×3.5 + 2×18 + 1×5
+      await page.waitForTimeout(300);
+      await shot('12-invoice-english');
+      await printToPdf(page, 'printed-invoice-english');
+      await page.getByTestId('cn-lang-ar').click();
+      assert.equal(await doc.getByTestId('cn-total-amount').innerText(), '48.00 ر.س');
+      assert.equal(await doc.getAttribute('dir'), 'rtl');
+      await page.getByLabel('إغلاق').click();
+      // English report
+      await page.getByTestId('cn-tab-reports').click();
+      await page.getByTestId('cn-report-print').click();
+      await page.getByTestId('cn-lang-en').click();
+      const rep = page.locator('[data-testid="cn-preview"] [data-testid="cn-report-doc"]');
+      await page.locator('[data-testid="cn-preview"] [data-testid="cn-report-doc"][data-lang="en"]').waitFor();
+      const rt = await rep.innerText();
+      for (const w of ['Consignment Report', 'By consignment', 'By product', 'Standalone withdrawals', 'SAR 1,868.00']) assert.ok(rt.includes(w), `report missing ${w}`);
+      await printToPdf(page, 'printed-report-english');
+      await page.getByTestId('cn-lang-ar').click();
+      await page.getByLabel('إغلاق').click();
+      await page.getByTestId('cn-tab-consignments').click();
+    });
+
     seededStorage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith('local_')).map(k => [k, localStorage.getItem(k)])));
   } else {
     await check(`${vp.name}: section, products, invoice usable`, async () => {
@@ -290,7 +351,24 @@ for (const vp of VIEWPORTS) {
       for (const b of ['cn-print', 'cn-download-pdf', 'cn-share']) await visibleInViewport(page, `[data-testid="${b}"]`);
       await page.waitForTimeout(300);
       await shot('08-withdraw-invoice-modal');
+      await page.getByTestId('cn-lang-en').click();
+      await page.locator('[data-testid="cn-preview"] [data-lang="en"]').waitFor();
+      assert.ok((await page.locator('[data-testid="cn-preview"]').innerText()).includes('Soft & Sweet Freshon'));
+      for (const b of ['cn-lang-ar', 'cn-print', 'cn-download-pdf', 'cn-share']) await visibleInViewport(page, `[data-testid="${b}"]`);
+      await page.waitForTimeout(300);
+      await shot('09-invoice-english');
+      await page.getByTestId('cn-lang-ar').click();
       await page.getByLabel('إغلاق').click();
+      await page.getByTestId('cn-tab-products').click();
+      assert.equal(await page.getByTestId('cn-legacy-badge').count(), 16);
+      await noPageOverflow(page);
+      for (const i of [0, 1]) { // product names readable, barcode inside its card
+        const row = page.getByTestId('cn-product-row').nth(i);
+        const [rb, nb, bb] = await Promise.all([row.boundingBox(), row.getByTestId('cn-product-name').boundingBox(), row.locator('img[data-barcode]').boundingBox()]);
+        assert.ok(nb.width >= 60, `product name too narrow: ${nb.width}px`);
+        assert.ok(bb.x >= rb.x - 1 && bb.x + bb.width <= rb.x + rb.width + 1, 'barcode overflows its card');
+      }
+      await shot('10-products-imported', { fullPage: true });
       // new consignment modal submit visible
       await page.getByTestId('cn-tab-consignments').click();
       await page.getByTestId('cn-new-btn').click();
@@ -317,6 +395,11 @@ await (async () => {
     execFileSync('pdftoppm', ['-png', '-r', '300', '-f', '1', '-l', '1', '-singlefile', `${OUT}/printed-withdraw-invoice.pdf`, `${OUT}/scan-withdraw-300dpi`]);
     const out = execFileSync('zbarimg', ['--quiet', '-Sdisable', '-Sean13.enable', `${OUT}/scan-withdraw-300dpi.png`]).toString();
     assert.deepEqual([...out.matchAll(/EAN-13:(\d{13})/g)].map(m => m[1]).sort(), ['6281001000013', '6281001000075']);
+  });
+  await check('English printed invoice: imported CODE128 + EAN-13 barcodes decode with zbarimg', async () => {
+    execFileSync('pdftoppm', ['-png', '-r', '300', '-f', '1', '-l', '1', '-singlefile', `${OUT}/printed-invoice-english.pdf`, `${OUT}/scan-english-300dpi`]);
+    const out = execFileSync('zbarimg', ['--quiet', '-Sdisable', '-Sean13.enable', '-Scode128.enable', `${OUT}/scan-english-300dpi.png`]).toString();
+    assert.deepEqual([...out.matchAll(/(EAN-13|CODE-128):(\d{13})/g)].map(m => `${m[1]}:${m[2]}`).sort(), ['CODE-128:6281001000128', 'CODE-128:6281100123456', 'EAN-13:6283344556677']);
   });
   await check('printed label sheet barcodes decode with zbarimg', async () => {
     execFileSync('pdftoppm', ['-png', '-r', '300', '-f', '1', '-l', '1', '-singlefile', `${OUT}/printed-barcode-labels.pdf`, `${OUT}/scan-labels-300dpi`]);
