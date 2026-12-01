@@ -33,6 +33,12 @@ export interface CnProduct {
   name: string;
   description: string;
   price: number;
+  /** Optional English name/description for the English print-out; Arabic is used when empty. */
+  nameEn?: string;
+  descEn?: string;
+  /** Imported with an existing printed barcode (may not be a valid EAN-13; drawn as CODE128). */
+  legacy?: boolean;
+  importOrder?: number;
   userId: string;
   createdByEmail?: string;
   createdAt?: any;
@@ -44,6 +50,8 @@ export interface CnLine {
   barcode: string;
   name: string;
   description: string;
+  nameEn?: string;
+  descEn?: string;
   price: number;
   delivered: number;
   sold: number;
@@ -70,6 +78,8 @@ export interface CnInvoiceLine {
   barcode: string;
   name: string;
   description: string;
+  nameEn?: string;
+  descEn?: string;
   price: number;
   qty: number; // quantity this invoice is about
   delivered: number; // snapshot after this invoice
@@ -120,6 +130,17 @@ export class CnValidationError extends Error {
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
+/** English name/description copied into invoice lines only when set (keeps old documents unchanged). */
+export function enNames(p: { nameEn?: string; descEn?: string }): { nameEn?: string; descEn?: string } {
+  const o: { nameEn?: string; descEn?: string } = {};
+  if (p.nameEn && p.nameEn.trim()) o.nameEn = p.nameEn.trim();
+  if (p.descEn && p.descEn.trim()) o.descEn = p.descEn.trim();
+  return o;
+}
+
+/** Product list order: imported products first (in their original invoice order), then by barcode sequence. */
+export const productSortKey = (p: Pick<CnProduct, 'seq' | 'legacy' | 'importOrder'>) => (p.legacy ? -1_000_000 + (p.importOrder ?? 0) : p.seq);
+
 export function formatSar(n: number): string {
   return `${(Number.isFinite(n) ? n : 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ر.س`;
 }
@@ -152,7 +173,7 @@ export function buildDeliveryLines(products: CnProduct[], input: DeliveryInput):
     if (seen.has(p.id)) { errs.push(`المنتج مكرر: ${p.name}`); continue; }
     if (!Number.isInteger(it.qty) || it.qty < 0) { errs.push(`كمية غير صحيحة: ${p.name}`); continue; }
     seen.add(p.id);
-    lines.push({ productId: p.id, barcode: p.barcode, name: p.name, description: p.description || '', price: round2(p.price), delivered: it.qty, sold: 0, returned: 0 });
+    lines.push({ productId: p.id, barcode: p.barcode, name: p.name, description: p.description || '', ...enNames(p), price: round2(p.price), delivered: it.qty, sold: 0, returned: 0 });
   }
   if (!lines.length && !errs.length) errs.push('اختر منتجاً واحداً على الأقل وحدد العدد');
   if (errs.length) throw new CnValidationError(errs[0], errs);
@@ -189,7 +210,7 @@ export function applyMovement(lines: CnLine[], type: CnMovementType, qty: Record
 export function buildInvoiceLines(linesAfter: CnLine[], type: CnInvoiceType, qty?: Record<string, number>): CnInvoiceLine[] {
   return linesAfter
     .map(l => ({
-      productId: l.productId, barcode: l.barcode, name: l.name, description: l.description, price: l.price,
+      productId: l.productId, barcode: l.barcode, name: l.name, description: l.description, ...enNames(l), price: l.price,
       qty: type === 'delivery' ? l.delivered : qty?.[l.productId] || 0,
       delivered: l.delivered, sold: l.sold, returned: l.returned,
     }))
@@ -287,7 +308,7 @@ export function buildWithdrawalLines(products: CnProduct[], input: WithdrawalInp
     if (seen.has(p.id)) { errs.push(`المنتج مكرر: ${p.name}`); continue; }
     if (!Number.isInteger(it.qty) || it.qty < 0) { errs.push(`كمية غير صحيحة: ${p.name}`); continue; }
     seen.add(p.id);
-    lines.push({ productId: p.id, barcode: p.barcode, name: p.name, description: p.description || '', price: round2(p.price), qty: it.qty, delivered: 0, sold: 0, returned: 0 });
+    lines.push({ productId: p.id, barcode: p.barcode, name: p.name, description: p.description || '', ...enNames(p), price: round2(p.price), qty: it.qty, delivered: 0, sold: 0, returned: 0 });
   }
   if (!lines.length && !errs.length) errs.push('اختر منتجاً واحداً على الأقل وحدد العدد');
   if (errs.length) throw new CnValidationError(errs[0], errs);

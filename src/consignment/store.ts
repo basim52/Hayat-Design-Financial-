@@ -10,7 +10,7 @@ import {
   collection, doc, onSnapshot, runTransaction, serverTimestamp, writeBatch, query, where, getDocs, updateDoc,
   type Firestore, type DocumentReference, type Transaction,
 } from 'firebase/firestore';
-import { barcodeForSeq } from './barcode.ts';
+import { barcodeBody, barcodeForSeq, nextFreeSeq } from './barcode.ts';
 import {
   applyMovement, buildDeliveryLines, buildWithdrawalLines, buildInvoiceLines, CnValidationError, formatDocNumber, invoiceTotals, round2, validateProductInput,
   type CnCounterName, type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type DeliveryInput, type MovementInput, type WithdrawalInput,
@@ -32,7 +32,7 @@ export const CN_LOCAL_KEYS = {
 
 export interface CnState { products: CnProduct[]; consignments: Consignment[]; invoices: CnInvoice[]; ready: boolean; error?: string }
 export interface CnUser { uid: string; email?: string | null }
-export interface ProductInput { name: string; description?: string; price: number }
+export interface ProductInput { name: string; description?: string; price: number; nameEn?: string; descEn?: string }
 
 export interface ConsignmentStore {
   subscribe(cb: (s: CnState) => void): () => void;
@@ -50,7 +50,10 @@ export interface ConsignmentStore {
 function cleanProduct(input: ProductInput) {
   const errs = validateProductInput({ name: input.name, price: input.price });
   if (errs.length) throw new CnValidationError(errs[0], errs);
-  return { name: input.name.trim(), description: (input.description || '').trim(), price: round2(input.price) };
+  return {
+    name: input.name.trim(), description: (input.description || '').trim(), price: round2(input.price),
+    nameEn: (input.nameEn || '').trim().slice(0, 120), descEn: (input.descEn || '').trim().slice(0, 200),
+  };
 }
 
 function isUsed(consignments: Consignment[], productId: string, invoices: CnInvoice[] = []) {
@@ -107,17 +110,24 @@ export function createFirestoreStore(db: Firestore, user: CnUser): ConsignmentSt
 
     async addProduct(input) {
       const clean = cleanProduct(input);
-      return runWithRetry(db, async tx => {
-        const c = await nextSeq(tx, 'barcode');
-        const barcode = barcodeForSeq(c.seq);
-        const ref = doc(db, CN_COLLECTIONS.products, barcode);
-        // A stale counter read means someone else just took this number: retry with a fresh read.
-        if ((await tx.get(ref)).exists()) throw Object.assign(new Error('barcode already used'), { code: 'aborted' });
-        const data = { ...clean, barcode, seq: c.seq, ...owner(), createdAt: serverTimestamp() };
-        bump(tx, c);
-        tx.set(ref, data);
-        return { ...data, id: barcode } as CnProduct;
-      });
+      // Imported (legacy) barcodes are kept as printed; an auto barcode must never share their 12-digit body.
+      const taken = new Set((await getDocs(col(CN_COLLECTIONS.products))).docs.map(d => barcodeBody(d.id)));
+      for (let guard = 0; guard < 200; guard++) {
+        const made = await runWithRetry(db, async tx => {
+          const c = await nextSeq(tx, 'barcode');
+          const barcode = barcodeForSeq(c.seq);
+          if (taken.has(barcodeBody(barcode))) { bump(tx, c); return null; } // skip this number for good
+          const ref = doc(db, CN_COLLECTIONS.products, barcode);
+          // A stale counter read means someone else just took this number: retry with a fresh read.
+          if ((await tx.get(ref)).exists()) throw Object.assign(new Error('barcode already used'), { code: 'aborted' });
+          const data = { ...clean, barcode, seq: c.seq, ...owner(), createdAt: serverTimestamp() };
+          bump(tx, c);
+          tx.set(ref, data);
+          return { ...data, id: barcode } as CnProduct;
+        });
+        if (made) return made;
+      }
+      throw new Error('no free barcode');
     },
 
     async updateProduct(id, input) {
@@ -257,7 +267,8 @@ export function createLocalStore(user: CnUser, storage: Storage = localStorage):
     async addProduct(input) {
       const clean = cleanProduct(input);
       const s = snapshot();
-      const seq = next(s, 'barcode');
+      const seq = nextFreeSeq((s.counters.barcode || 0) + 1, s.products.map(p => p.barcode));
+      s.counters.barcode = seq;
       const barcode = barcodeForSeq(seq);
       if (s.products.some(p => p.barcode === barcode)) throw new Error('barcode already used');
       const p: CnProduct = { ...clean, id: barcode, barcode, seq, ...owner(), createdAt: now() };

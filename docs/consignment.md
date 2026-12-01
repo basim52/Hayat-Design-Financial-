@@ -43,3 +43,23 @@ BASE_URL=http://127.0.0.1:4317/ npm run test:e2e   # Playwright: 1280x650, 1024x
   - `withdraw` is added to the allowed counter names;
   - invoice create gets a second branch: `type == 'withdraw'` + takes the next `withdraw` counter value + `consignmentId == ''` + non-empty `lines` (≤ 400) + non-empty `customerName`;
   - invoice delete is allowed for `type == 'withdraw'`; other invoices still go only together with their consignment.
+
+## Imported products (existing barcodes) and the English print-out
+
+**Imported products.**
+- The 16 products from the old invoice were imported on 2026-12-01 at 11:27 Riyadh time with their printed barcodes, by `scripts/consignment-import/import.mjs` from `legacy-products.json`.
+- Each one is stored in `consignmentProducts/{barcode}` with `legacy: true`, `seq: 0`, `importOrder` and `source: 'import:invoice-image'`. They are listed first, in invoice order, with a «باركود مستورد» badge.
+- 15 of them fail the EAN-13 check digit, so they are drawn as **CODE128**, which keeps the printed digits exactly. `6283344556677` is a valid EAN-13. Both kinds decode with zbarimg.
+- `consignmentCounters/barcode` was raised to **30**. Auto barcodes also skip any number whose 12-digit body is already used by an existing code (`nextFreeSeq`), so the next auto barcode is `6281001000310`.
+
+**Running the import.**
+- It is idempotent: it only creates missing docs and never lowers the counter.
+- On the emulator: `node scripts/consignment-import/import.mjs --emulator`. This is covered by `tests/emulator/legacy.test.ts`.
+- Live: `--live --uid <owner uid>`. It uses the signed-in firebase CLI account and touches no other collection.
+- No rules change is needed. Clients still cannot create a product with a hand-typed barcode. Editing an imported product, including its English fields, works under the deployed rules.
+
+**English print-out.**
+- Data stays in Arabic. Each product has optional `nameEn` / `descEn` fields, under «الاسم بالإنجليزي» in the product form.
+- Every preview (invoices, withdrawals, report, labels) has a «عربي / English» switch, and the choice is remembered. English output is LTR with English labels and «SAR 1,234.00».
+- Product names come from `nameEn`, falling back to the Arabic name.
+- «مكتبة الحياة» prints as «Al Hayat Library» and «حياة ديزاين» as «Hayat Design».

@@ -11,12 +11,12 @@ import {
   Package, Plus, Printer, PackageMinus, Download, Share2, X, Trash2, Edit, FileText, BarChart3, Boxes, ArrowRight, Search, Undo2, ShoppingBag, Tag,
 } from 'lucide-react';
 import { DialogModal, type DialogState } from '../components/ConfirmModal';
-import { BarcodeImage, InvoiceDocument, LabelsDocument, ReportDocument } from './documents';
+import { BarcodeImage, customerLabel, formatMoney, invoiceLabel, InvoiceDocument, LabelsDocument, ReportDocument, type CnLang, type EnNames } from './documents';
 import { elementToPdfBlob, downloadBlob, printMountedDocument, shareOrDownloadPdf } from './exporting';
 import { createFirestoreStore, createLocalStore, type CnState, type ConsignmentStore } from './store';
 import {
   CnValidationError, consignmentStatus, consignmentTotals, DEFAULT_CUSTOMER, filterConsignments, formatSar, INVOICE_LABELS,
-  productReport, remaining, sectionTotals, validateMovement, filterWithdrawals, withdrawalTotals, productWithdrawalReport,
+  productReport, productSortKey, remaining, sectionTotals, validateMovement, filterWithdrawals, withdrawalTotals, productWithdrawalReport,
   type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type CnTotals, type QtyAmount, type WithdrawalInput,
 } from './logic';
 
@@ -50,7 +50,7 @@ export default function ConsignmentView({ user, services, settings }: { user: an
   const storeName = settings?.storeName || 'حياة ديزاين';
 
   const consignments = useMemo(() => [...state.consignments].sort((a, b) => b.seq - a.seq), [state.consignments]);
-  const products = useMemo(() => [...state.products].sort((a, b) => a.seq - b.seq), [state.products]);
+  const products = useMemo(() => [...state.products].sort((a, b) => productSortKey(a) - productSortKey(b)), [state.products]);
   const totals = useMemo(() => sectionTotals(state.consignments), [state.consignments]);
   const withdrawals = useMemo(() => state.invoices.filter(i => i.type === 'withdraw').sort((a, b) => b.seq - a.seq), [state.invoices]);
   const customers = useMemo(() => [...new Set([DEFAULT_CUSTOMER, ...state.consignments.map(c => c.customerName), ...withdrawals.map(w => w.customerName)])], [state.consignments, withdrawals]);
@@ -204,24 +204,26 @@ function EmptyCard({ text, action }: { text: string; action?: React.ReactNode })
 function ProductsTab({ products, consignments, store, run, setDialog, setToast, onPrintLabels }: {
   products: CnProduct[]; consignments: Consignment[]; store: ConsignmentStore; run: any; setDialog: (d: DialogState) => void; setToast: (s: string) => void; onPrintLabels: (ids: string[]) => void;
 }) {
-  const [form, setForm] = useState({ name: '', description: '', price: '' });
+  const EMPTY = { name: '', description: '', price: '', nameEn: '', descEn: '' };
+  const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState<CnProduct | null>(null);
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [q, setQ] = useState('');
   const used = (id: string) => consignments.some(c => c.lines.some(l => l.productId === id));
-  const shown = products.filter(p => !q || p.name.includes(q) || p.barcode.includes(q) || (p.description || '').includes(q));
+  const ql = q.toLowerCase();
+  const shown = products.filter(p => !q || p.name.includes(q) || p.barcode.includes(q) || (p.description || '').includes(q) || (p.nameEn || '').toLowerCase().includes(ql));
   const allChecked = shown.length > 0 && shown.every(p => checked.has(p.id));
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
-    const input = { name: form.name, description: form.description, price: Number(form.price) };
+    const input = { name: form.name, description: form.description, price: Number(form.price), nameEn: form.nameEn, descEn: form.descEn };
     if (editing) {
-      await run(() => store.updateProduct(editing.id, input), () => { setEditing(null); setForm({ name: '', description: '', price: '' }); setToast('تم تعديل المنتج'); });
+      await run(() => store.updateProduct(editing.id, input), () => { setEditing(null); setForm(EMPTY); setToast('تم تعديل المنتج'); });
     } else {
-      await run(() => store.addProduct(input), (p: CnProduct) => { setForm({ name: '', description: '', price: '' }); setToast(`أُضيف «${p.name}» بالباركود ${p.barcode}`); });
+      await run(() => store.addProduct(input), (p: CnProduct) => { setForm(EMPTY); setToast(`أُضيف «${p.name}» بالباركود ${p.barcode}`); });
     }
     setBusy(false);
   };
@@ -233,10 +235,17 @@ function ProductsTab({ products, consignments, store, run, setDialog, setToast, 
         <Field label="اسم المنتج"><input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="cn-input" placeholder="مثال: ستيكر A5" data-testid="cn-p-name" /></Field>
         <Field label="الوصف"><input value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} className="cn-input" placeholder="اختياري" data-testid="cn-p-desc" /></Field>
         <Field label="سعر البيع (ر.س)"><input required type="number" inputMode="decimal" min="0" step="0.01" value={form.price} onChange={e => setForm({ ...form, price: e.target.value })} className="cn-input" placeholder="0.00" data-testid="cn-p-price" /></Field>
+        <details className="rounded-xl border border-slate-200 px-3 py-2" open={!!(form.nameEn || form.descEn) || undefined}>
+          <summary className="text-xs font-bold text-slate-600 cursor-pointer" data-testid="cn-p-en-toggle">الاسم بالإنجليزي (اختياري، للفاتورة الإنجليزية)</summary>
+          <div className="space-y-2 mt-2" dir="ltr">
+            <input value={form.nameEn} onChange={e => setForm({ ...form, nameEn: e.target.value })} className="cn-input text-left" placeholder="English name, e.g. Sticker" data-testid="cn-p-name-en" />
+            <input value={form.descEn} onChange={e => setForm({ ...form, descEn: e.target.value })} className="cn-input text-left" placeholder="English description (optional)" data-testid="cn-p-desc-en" />
+          </div>
+        </details>
         <p className="text-[11px] font-semibold text-slate-500">{editing ? `الباركود ثابت: ${editing.barcode}` : 'يُعطى المنتج باركود EAN-13 متسلسلاً تلقائياً، ولا يتكرر أبداً.'}</p>
         <div className="flex gap-2">
           <button type="submit" disabled={busy} className="flex-1 bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white font-bold text-sm py-2.5 rounded-xl cursor-pointer" data-testid="cn-p-submit">{editing ? 'حفظ التعديل' : 'إضافة + باركود'}</button>
-          {editing && <button type="button" onClick={() => { setEditing(null); setForm({ name: '', description: '', price: '' }); }} className="px-4 bg-slate-100 font-bold text-sm rounded-xl cursor-pointer">إلغاء</button>}
+          {editing && <button type="button" onClick={() => { setEditing(null); setForm(EMPTY); }} className="px-4 bg-slate-100 font-bold text-sm rounded-xl cursor-pointer">إلغاء</button>}
         </div>
       </form>
 
@@ -257,16 +266,18 @@ function ProductsTab({ products, consignments, store, run, setDialog, setToast, 
           </div>
         )}
         {!products.length ? <EmptyCard text="لا توجد منتجات بعد. أضف أول منتج ليأخذ باركوده." /> : (
-          <ul className="grid gap-2 sm:grid-cols-2" data-testid="cn-product-list">
+          <ul className="grid gap-2 grid-cols-[repeat(auto-fill,minmax(min(100%,300px),1fr))]" data-testid="cn-product-list">
             {shown.map(p => (
               <li key={p.id} className="border border-hayat-border/60 rounded-xl p-3 flex gap-3 items-center" data-testid="cn-product-row">
                 <input type="checkbox" checked={checked.has(p.id)} onChange={() => { const s = new Set(checked); s.has(p.id) ? s.delete(p.id) : s.add(p.id); setChecked(s); }} className="w-4 h-4 accent-teal-700 shrink-0" aria-label={`اختيار ${p.name}`} />
                 <div className="min-w-0 flex-1">
-                  <div className="font-bold text-sm text-slate-900 truncate">{p.name}</div>
+                  <div className="font-bold text-sm text-slate-900 truncate" data-testid="cn-product-name">{p.name}</div>
+                  {p.nameEn && <div className="text-[11px] text-slate-500 truncate" dir="ltr" style={{ textAlign: 'right' }} data-testid="cn-product-name-en">{p.nameEn}</div>}
+                  {p.legacy && <span className="inline-block whitespace-nowrap text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200" title="باركود مستورد من فاتورة سابقة، محفوظ كما هو" data-testid="cn-legacy-badge">باركود مستورد</span>}
                   {p.description && <div className="text-[11px] text-slate-500 truncate">{p.description}</div>}
                   <div className="text-sm font-bold text-teal-800 mt-0.5">{formatSar(p.price)}</div>
                   <div className="flex gap-1 mt-1">
-                    <button onClick={() => { setEditing(p); setForm({ name: p.name, description: p.description || '', price: String(p.price) }); }} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer" aria-label="تعديل"><Edit size={15} /></button>
+                    <button onClick={() => { setEditing(p); setForm({ name: p.name, description: p.description || '', price: String(p.price), nameEn: p.nameEn || '', descEn: p.descEn || '' }); }} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer" aria-label="تعديل"><Edit size={15} /></button>
                     <button onClick={() => used(p.id)
                       ? setDialog({ isOpen: true, type: 'alert', title: 'لا يمكن الحذف', message: 'المنتج مستخدم في تصريف سابق. الباركود محفوظ له ولا يُعاد استخدامه.' })
                       : setDialog({ isOpen: true, type: 'danger', title: 'حذف المنتج', message: `حذف «${p.name}»؟ رقم باركوده لن يُعطى لأي منتج آخر.`, confirmLabel: 'احذف', cancelLabel: 'إلغاء', onConfirm: () => run(() => store.deleteProduct(p.id)) })}
@@ -550,6 +561,10 @@ function MovementModal({ c, type, onClose, onSubmit }: { c: Consignment; type: C
 function PreviewModal({ preview, state, storeName, onClose }: { preview: Preview; state: CnState; storeName: string; onClose: () => void }) {
   const exportRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [lang, setLangState] = useState<CnLang>(() => (typeof localStorage !== 'undefined' && localStorage.getItem('cn_doc_lang') === 'en' ? 'en' : 'ar'));
+  const setLang = (l: CnLang) => { setLangState(l); try { localStorage.setItem('cn_doc_lang', l); } catch { /* ignore */ } };
+  const en = lang === 'en';
+  const names: EnNames = useMemo(() => new Map(state.products.map(p => [p.id, { nameEn: p.nameEn, descEn: p.descEn }])), [state.products]);
 
   let title = '';
   let filename = 'document.pdf';
@@ -560,24 +575,24 @@ function PreviewModal({ preview, state, storeName, onClose }: { preview: Preview
     if (!inv) return null;
     const c = state.consignments.find(x => x.id === inv.consignmentId);
     title = `${INVOICE_LABELS[inv.type]} ${inv.number}`;
-    filename = `${INVOICE_LABELS[inv.type]}_${inv.number}.pdf`.replace(/\s+/g, '_');
-    shareText = `${INVOICE_LABELS[inv.type]} ${inv.number} · ${inv.customerName} · ${inv.totalQty} قطعة · ${formatSar(inv.totalAmount)}`;
-    doc = <InvoiceDocument invoice={inv} storeName={storeName} consignment={c} />;
+    filename = `${invoiceLabel(inv.type, lang)}_${inv.number}.pdf`.replace(/[\s/]+/g, '_');
+    shareText = `${invoiceLabel(inv.type, lang)} ${inv.number} · ${customerLabel(inv.customerName, lang)} · ${inv.totalQty} ${en ? 'pcs' : 'قطعة'} · ${formatMoney(inv.totalAmount, lang)}`;
+    doc = <InvoiceDocument invoice={inv} storeName={storeName} consignment={c} lang={lang} names={names} />;
   } else if (preview.kind === 'labels') {
     title = 'ملصقات الباركود';
-    filename = 'ملصقات_باركود_التصريف.pdf';
+    filename = en ? 'consignment_barcode_labels.pdf' : 'ملصقات_باركود_التصريف.pdf';
     shareText = title;
-    doc = <LabelsDocument products={state.products.filter(p => preview.ids.includes(p.id)).sort((a, b) => a.seq - b.seq)} />;
+    doc = <LabelsDocument lang={lang} products={state.products.filter(p => preview.ids.includes(p.id)).sort((a, b) => productSortKey(a) - productSortKey(b))} />;
   } else {
     const reportFilter = preview.filter;
     const cs = filterConsignments(state.consignments, reportFilter).sort((a, b) => a.seq - b.seq);
     const wsR = filterWithdrawals(state.invoices, reportFilter).sort((a, b) => a.seq - b.seq);
     title = 'تقرير التصريف';
-    filename = `تقرير_التصريف_${today()}.pdf`;
-    shareText = title;
-    doc = <ReportDocument title="تقرير التصريف" filterLabel={reportFilterLabel(reportFilter)} totals={sectionTotals(cs)}
+    filename = en ? `consignment_report_${today()}.pdf` : `تقرير_التصريف_${today()}.pdf`;
+    shareText = en ? 'Consignment report' : title;
+    doc = <ReportDocument title={en ? 'Consignment Report' : 'تقرير التصريف'} filterLabel={reportFilterLabel(reportFilter, lang)} totals={sectionTotals(cs)}
       rowsByConsignment={cs.map(c => ({ c, t: consignmentTotals(c) }))} rowsByProduct={productReport(cs)}
-      withdrawals={wsR} withdrawByProduct={productWithdrawalReport(wsR)} />;
+      withdrawals={wsR} withdrawByProduct={productWithdrawalReport(wsR)} lang={lang} names={names} />;
   }
 
   const pdf = async () => { if (!exportRef.current) throw new Error('no document'); return elementToPdfBlob(exportRef.current.firstElementChild as HTMLElement); };
@@ -586,10 +601,17 @@ function PreviewModal({ preview, state, storeName, onClose }: { preview: Preview
   return (
     <Modal title={title} onClose={onClose} wide testId="cn-preview-modal"
       footer={
+        <div className="space-y-2">
+        <div className="flex items-center justify-center gap-1 text-xs font-bold" role="group" aria-label="لغة المستند">
+          <span className="text-slate-500 ml-1">لغة المستند:</span>
+          <button onClick={() => setLang('ar')} aria-pressed={!en} className={`px-3 py-1.5 rounded-lg cursor-pointer ${!en ? 'bg-hayat-navy text-white' : 'bg-slate-100 text-slate-700'}`} data-testid="cn-lang-ar">عربي</button>
+          <button onClick={() => setLang('en')} aria-pressed={en} className={`px-3 py-1.5 rounded-lg cursor-pointer ${en ? 'bg-hayat-navy text-white' : 'bg-slate-100 text-slate-700'}`} data-testid="cn-lang-en">English</button>
+        </div>
         <div className="grid grid-cols-3 gap-2">
           <button onClick={() => act('print', printMountedDocument)} className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-hayat-navy text-white font-bold text-xs sm:text-sm cursor-pointer" data-testid="cn-print"><Printer size={16} /> طباعة / PDF</button>
           <button onClick={() => act('pdf', async () => downloadBlob(await pdf(), filename))} className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-700 text-white font-bold text-xs sm:text-sm cursor-pointer" data-testid="cn-download-pdf"><Download size={16} /> {busy === 'pdf' ? 'جارٍ...' : 'تحميل PDF'}</button>
           <button onClick={() => act('share', async () => shareOrDownloadPdf(await pdf(), filename, shareText))} className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-600 text-white font-bold text-xs sm:text-sm cursor-pointer" data-testid="cn-share"><Share2 size={16} /> {busy === 'share' ? 'جارٍ...' : 'مشاركة'}</button>
+        </div>
         </div>
       }>
       <FitA4>{doc}</FitA4>
@@ -624,7 +646,13 @@ function FitA4({ children }: { children: React.ReactNode }) {
   );
 }
 
-function reportFilterLabel(f: ReportFilter) {
+function reportFilterLabel(f: ReportFilter, lang: CnLang = 'ar') {
+  if (lang === 'en') {
+    const p = [f.customer && f.customer !== ALL ? `Customer: ${customerLabel(f.customer, 'en')}` : 'All customers'];
+    if (f.from) p.push(`from ${f.from}`);
+    if (f.to) p.push(`to ${f.to}`);
+    return p.join(' · ') + ` · issued ${today()}`;
+  }
   const ltr = (d: string) => `\u2066${d}\u2069`; // keep dates left-to-right inside Arabic text
   const parts = [f.customer && f.customer !== ALL ? `العميل: ${f.customer}` : 'كل العملاء'];
   if (f.from) parts.push(`من ${ltr(f.from)}`);
