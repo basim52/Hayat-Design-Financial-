@@ -1,0 +1,258 @@
+/**
+ * Consignment (تصريف) domain logic. Pure and storage-agnostic, shared by the
+ * Firestore store, the local guest store, the UI and the tests.
+ * Nothing here reads or writes the app's other sections (revenues, invoices, budgets...).
+ */
+
+export type CnInvoiceType = 'delivery' | 'sold' | 'return';
+export type CnMovementType = Exclude<CnInvoiceType, 'delivery'>;
+export type CnCounterName = 'barcode' | 'consignment' | CnInvoiceType;
+
+export const DEFAULT_CUSTOMER = 'مكتبة الحياة';
+
+export const INVOICE_LABELS: Record<CnInvoiceType, string> = {
+  delivery: 'فاتورة تسليم (تصريف)',
+  sold: 'فاتورة مبيعات',
+  return: 'فاتورة مرتجع',
+};
+
+export const NUMBER_PREFIX: Record<'consignment' | CnInvoiceType, string> = {
+  consignment: 'CN',
+  delivery: 'DLV',
+  sold: 'SAL',
+  return: 'RET',
+};
+
+export interface CnProduct {
+  id: string; // = barcode
+  barcode: string;
+  seq: number;
+  name: string;
+  description: string;
+  price: number;
+  userId: string;
+  createdByEmail?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface CnLine {
+  productId: string;
+  barcode: string;
+  name: string;
+  description: string;
+  price: number;
+  delivered: number;
+  sold: number;
+  returned: number;
+}
+
+export interface Consignment {
+  id: string;
+  seq: number;
+  number: string;
+  customerName: string;
+  date: string; // YYYY-MM-DD
+  notes: string;
+  lines: CnLine[];
+  lastInvoiceId: string;
+  userId: string;
+  createdByEmail?: string;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface CnInvoiceLine {
+  productId: string;
+  barcode: string;
+  name: string;
+  description: string;
+  price: number;
+  qty: number; // quantity this invoice is about
+  delivered: number; // snapshot after this invoice
+  sold: number;
+  returned: number;
+}
+
+export interface CnInvoice {
+  id: string;
+  type: CnInvoiceType;
+  seq: number;
+  number: string;
+  consignmentId: string;
+  consignmentNumber: string;
+  customerName: string;
+  date: string;
+  notes: string;
+  lines: CnInvoiceLine[];
+  totalQty: number;
+  totalAmount: number;
+  userId: string;
+  createdByEmail?: string;
+  createdAt?: any;
+}
+
+export interface DeliveryInput {
+  customerName: string;
+  date: string;
+  notes?: string;
+  items: { productId: string; qty: number }[];
+}
+
+export interface MovementInput {
+  date: string;
+  notes?: string;
+  qty: Record<string, number>; // productId -> quantity
+}
+
+export class CnValidationError extends Error {
+  details: string[];
+  constructor(message: string, details: string[] = []) {
+    super(message);
+    this.details = details;
+    this.name = 'CnValidationError';
+  }
+}
+
+export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+
+export function formatSar(n: number): string {
+  return `${(Number.isFinite(n) ? n : 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ر.س`;
+}
+
+export function formatDocNumber(kind: 'consignment' | CnInvoiceType, seq: number): string {
+  return `${NUMBER_PREFIX[kind]}-${String(seq).padStart(4, '0')}`;
+}
+
+export const remaining = (l: Pick<CnLine, 'delivered' | 'sold' | 'returned'>) => l.delivered - l.sold - l.returned;
+
+export function validateProductInput(p: { name: string; description?: string; price: number }): string[] {
+  const errs: string[] = [];
+  if (!p.name || !p.name.trim()) errs.push('اسم المنتج مطلوب');
+  if (p.name && p.name.length > 120) errs.push('اسم المنتج طويل جداً');
+  if (!Number.isFinite(p.price) || p.price < 0) errs.push('سعر البيع غير صحيح');
+  return errs;
+}
+
+/** Builds the lines of a new consignment from the current products. */
+export function buildDeliveryLines(products: CnProduct[], input: DeliveryInput): CnLine[] {
+  const errs: string[] = [];
+  if (!input.customerName || !input.customerName.trim()) errs.push('اسم العميل مطلوب');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date || '')) errs.push('التاريخ غير صحيح');
+  const seen = new Set<string>();
+  const lines: CnLine[] = [];
+  for (const it of input.items) {
+    if (!it.qty) continue;
+    const p = products.find(x => x.id === it.productId);
+    if (!p) { errs.push('منتج غير موجود'); continue; }
+    if (seen.has(p.id)) { errs.push(`المنتج مكرر: ${p.name}`); continue; }
+    if (!Number.isInteger(it.qty) || it.qty < 0) { errs.push(`كمية غير صحيحة: ${p.name}`); continue; }
+    seen.add(p.id);
+    lines.push({ productId: p.id, barcode: p.barcode, name: p.name, description: p.description || '', price: round2(p.price), delivered: it.qty, sold: 0, returned: 0 });
+  }
+  if (!lines.length && !errs.length) errs.push('اختر منتجاً واحداً على الأقل وحدد العدد');
+  if (errs.length) throw new CnValidationError(errs[0], errs);
+  return lines;
+}
+
+/** Checks a sold/return movement: whole non-negative numbers and sold + returned never above delivered. */
+export function validateMovement(lines: CnLine[], qty: Record<string, number>): string[] {
+  const errs: string[] = [];
+  let any = false;
+  for (const [productId, q] of Object.entries(qty)) {
+    if (!q) continue;
+    const line = lines.find(l => l.productId === productId);
+    if (!line) { errs.push('منتج غير موجود في هذا التصريف'); continue; }
+    if (!Number.isInteger(q) || q < 0) { errs.push(`كمية غير صحيحة: ${line.name}`); continue; }
+    const rem = remaining(line);
+    if (q > rem) errs.push(`${line.name}: المتبقي ${rem} فقط`);
+    any = true;
+  }
+  if (!any && !errs.length) errs.push('أدخل كمية لمنتج واحد على الأقل');
+  return errs;
+}
+
+export function applyMovement(lines: CnLine[], type: CnMovementType, qty: Record<string, number>): CnLine[] {
+  const errs = validateMovement(lines, qty);
+  if (errs.length) throw new CnValidationError(errs[0], errs);
+  return lines.map(l => {
+    const q = qty[l.productId] || 0;
+    if (!q) return { ...l };
+    return type === 'sold' ? { ...l, sold: l.sold + q } : { ...l, returned: l.returned + q };
+  });
+}
+
+export function buildInvoiceLines(linesAfter: CnLine[], type: CnInvoiceType, qty?: Record<string, number>): CnInvoiceLine[] {
+  return linesAfter
+    .map(l => ({
+      productId: l.productId, barcode: l.barcode, name: l.name, description: l.description, price: l.price,
+      qty: type === 'delivery' ? l.delivered : qty?.[l.productId] || 0,
+      delivered: l.delivered, sold: l.sold, returned: l.returned,
+    }))
+    .filter(l => l.qty > 0);
+}
+
+export function invoiceTotals(lines: CnInvoiceLine[]) {
+  return {
+    totalQty: lines.reduce((s, l) => s + l.qty, 0),
+    totalAmount: round2(lines.reduce((s, l) => s + l.qty * l.price, 0)),
+  };
+}
+
+export interface QtyAmount { qty: number; amount: number }
+export interface CnTotals { delivered: QtyAmount; sold: QtyAmount; returned: QtyAmount; remaining: QtyAmount }
+
+const emptyTotals = (): CnTotals => ({ delivered: { qty: 0, amount: 0 }, sold: { qty: 0, amount: 0 }, returned: { qty: 0, amount: 0 }, remaining: { qty: 0, amount: 0 } });
+
+function addLine(t: CnTotals, l: CnLine) {
+  const rem = remaining(l);
+  t.delivered.qty += l.delivered; t.delivered.amount += l.delivered * l.price;
+  t.sold.qty += l.sold; t.sold.amount += l.sold * l.price;
+  t.returned.qty += l.returned; t.returned.amount += l.returned * l.price;
+  t.remaining.qty += rem; t.remaining.amount += rem * l.price;
+}
+
+function roundTotals(t: CnTotals): CnTotals {
+  for (const k of ['delivered', 'sold', 'returned', 'remaining'] as const) t[k].amount = round2(t[k].amount);
+  return t;
+}
+
+export function consignmentTotals(c: Pick<Consignment, 'lines'>): CnTotals {
+  const t = emptyTotals();
+  c.lines.forEach(l => addLine(t, l));
+  return roundTotals(t);
+}
+
+export function sectionTotals(cs: Pick<Consignment, 'lines'>[]): CnTotals {
+  const t = emptyTotals();
+  cs.forEach(c => c.lines.forEach(l => addLine(t, l)));
+  return roundTotals(t);
+}
+
+export type CnStatus = 'open' | 'closed';
+export const consignmentStatus = (c: Pick<Consignment, 'lines'>): CnStatus => (consignmentTotals(c).remaining.qty === 0 ? 'closed' : 'open');
+
+export interface ProductReportRow extends CnTotals { productId: string; barcode: string; name: string; description: string; consignments: number }
+
+export function productReport(cs: Consignment[]): ProductReportRow[] {
+  const map = new Map<string, ProductReportRow>();
+  for (const c of cs) {
+    for (const l of c.lines) {
+      let row = map.get(l.productId);
+      if (!row) {
+        row = { productId: l.productId, barcode: l.barcode, name: l.name, description: l.description, consignments: 0, ...emptyTotals() };
+        map.set(l.productId, row);
+      }
+      row.consignments += 1;
+      addLine(row, l);
+    }
+  }
+  return [...map.values()].map(r => roundTotals(r) as ProductReportRow).sort((a, b) => b.sold.amount - a.sold.amount || a.barcode.localeCompare(b.barcode));
+}
+
+export function filterConsignments(cs: Consignment[], f: { customer?: string; from?: string; to?: string }) {
+  return cs.filter(c =>
+    (!f.customer || f.customer === '__all__' || c.customerName === f.customer) &&
+    (!f.from || c.date >= f.from) &&
+    (!f.to || c.date <= f.to));
+}

@@ -46,7 +46,8 @@ import {
   AlertCircle, 
   PieChart as PieChartIcon, 
   Download, 
-  Image as ImageIcon 
+  Image as ImageIcon,
+  Boxes
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { format, parseISO } from 'date-fns';
@@ -83,6 +84,7 @@ import BudgetComparisonChart from './components/BudgetComparisonChart';
 // Lazy-loaded views for code splitting
 const InvoicesView = React.lazy(() => import('./components/InvoicesView'));
 const ReportsView = React.lazy(() => import('./components/ReportsView'));
+const ConsignmentView = React.lazy(() => import('./consignment/ConsignmentView'));
 
 // --- Helpers ---
 
@@ -148,7 +150,7 @@ export default function App() {
   const [loginError, setLoginError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [services, setServices] = useState<{ db: any, auth: any }>({ db: initialDb, auth: initialAuth });
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'expenses' | 'revenues' | 'budget' | 'waste' | 'reports' | 'settings' | 'invoices'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'expenses' | 'revenues' | 'budget' | 'waste' | 'reports' | 'settings' | 'invoices' | 'consignment'>('dashboard');
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   
   // App PIN Lock state
@@ -730,6 +732,7 @@ export default function App() {
             <NavItem icon={<TrendingUp size={18} />} label="المبيعات" active={activeTab === 'revenues'} onClick={() => setActiveTab('revenues')} />
             <NavItem icon={<Receipt size={18} />} label="المصاريف" active={activeTab === 'expenses'} onClick={() => setActiveTab('expenses')} />
             <NavItem icon={<CreditCard size={18} />} label="الفواتير" active={activeTab === 'invoices'} onClick={() => setActiveTab('invoices')} />
+            <NavItem icon={<Boxes size={18} />} label="فواتير التصريف" active={activeTab === 'consignment'} onClick={() => setActiveTab('consignment')} />
             <NavItem icon={<Target size={18} />} label="الميزانية" active={activeTab === 'budget'} onClick={() => setActiveTab('budget')} />
             <NavItem icon={<AlertTriangle size={18} />} label="الهدر" active={activeTab === 'waste'} onClick={() => setActiveTab('waste')} />
             <NavItem icon={<FileBarChart size={18} />} label="التقارير" active={activeTab === 'reports'} onClick={() => setActiveTab('reports')} />
@@ -812,6 +815,12 @@ export default function App() {
               </React.Suspense>
             )}
 
+            {activeTab === 'consignment' && (
+              <React.Suspense fallback={<div className="p-12 text-center text-sm font-bold text-slate-600">جاري تحميل فواتير التصريف...</div>}>
+                <ConsignmentView user={user} services={services} settings={settings} />
+              </React.Suspense>
+            )}
+
             {activeTab === 'budget' && (
               <DataListSection 
                 title="تخطيط الميزانية" 
@@ -864,6 +873,7 @@ export default function App() {
         <MobileTabButton icon={<TrendingUp size={18} />} label="المبيعات" active={activeTab === 'revenues'} onClick={() => setActiveTab('revenues')} />
         <MobileTabButton icon={<Receipt size={18} />} label="المصاريف" active={activeTab === 'expenses'} onClick={() => setActiveTab('expenses')} />
         <MobileTabButton icon={<CreditCard size={18} />} label="الفواتير" active={activeTab === 'invoices'} onClick={() => setActiveTab('invoices')} />
+        <MobileTabButton icon={<Boxes size={18} />} label="التصريف" active={activeTab === 'consignment'} onClick={() => setActiveTab('consignment')} />
         <MobileTabButton icon={<Target size={18} />} label="الميزانية" active={activeTab === 'budget'} onClick={() => setActiveTab('budget')} />
         <MobileTabButton icon={<FileBarChart size={18} />} label="التقارير" active={activeTab === 'reports'} onClick={() => setActiveTab('reports')} />
       </nav>
@@ -894,14 +904,14 @@ function MobileTabButton({ icon, label, active, onClick }: { icon: any, label: s
   return (
     <button 
       onClick={onClick}
-      className="flex flex-col items-center justify-center flex-1 py-1 text-center cursor-pointer"
+      className="flex flex-col items-center justify-center flex-1 min-w-0 py-1 text-center cursor-pointer"
     >
       <div className={`p-1.5 rounded-xl transition-all ${
         active ? 'text-purple-900 bg-purple-50 font-bold' : 'text-slate-500'
       }`}>
         {icon}
       </div>
-      <span className={`text-[10px] mt-0.5 ${active ? 'text-purple-900 font-bold' : 'text-slate-500 font-semibold'}`}>{label}</span>
+      <span className={`text-[10px] mt-0.5 max-w-full truncate ${active ? 'text-purple-900 font-bold' : 'text-slate-500 font-semibold'}`}>{label}</span>
     </button>
   );
 }

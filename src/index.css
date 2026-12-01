@@ -89,3 +89,28 @@
     margin: 0 !important;
   }
 }
+
+/* ---- فواتير التصريف (consignment section) ---- */
+.cn-input {
+  width: 100%;
+  border: 1px solid #E0E7FF;
+  background: #FAFAFF;
+  border-radius: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #0f172a;
+  outline: none;
+}
+.cn-input:focus { border-color: #0F766E; box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.15); background: #fff; }
+.cn-input:disabled { opacity: 0.5; }
+#cn-print-root { display: none; }
+@media print {
+  body.cn-printing > *:not(#cn-print-root) { display: none !important; }
+  body.cn-printing #cn-print-root { display: block !important; }
+  body.cn-printing #cn-print-root, body.cn-printing #cn-print-root * { visibility: visible !important; }
+  body.cn-printing { background: #fff !important; margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body.cn-printing #cn-print-root > div { width: 100% !important; padding: 0 !important; }
+  body.cn-printing #cn-print-root tr { break-inside: avoid; }
+  body.cn-printing #cn-print-root thead { display: table-header-group; }
+}
