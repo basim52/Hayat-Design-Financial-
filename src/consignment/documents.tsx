@@ -5,8 +5,8 @@
 import React from 'react';
 import { ean13DataUrl } from './barcode.ts';
 import {
-  formatSar, INVOICE_LABELS, remaining,
-  type CnInvoice, type Consignment, type CnTotals, type ProductReportRow,
+  formatSar, INVOICE_LABELS, remaining, withdrawalTotals,
+  type CnInvoice, type Consignment, type CnTotals, type ProductReportRow, type ProductWithdrawRow,
 } from './logic.ts';
 
 export const CN_COLORS = {
@@ -66,14 +66,15 @@ function MetaBox({ label, value, mono }: { label: string; value: string; mono?: 
 
 export function InvoiceDocument({ invoice, storeName = 'حياة ديزاين', consignment }: { invoice: CnInvoice; storeName?: string; consignment?: Consignment }) {
   const t = invoice.type;
+  const standalone = t === 'withdraw'; // سحب مستقل: no consignment, العدد and المرجع are the withdrawn quantity
   const qtyCol: 'count' | 'sold' | 'returned' = t === 'delivery' ? 'count' : t === 'sold' ? 'sold' : 'returned';
   const hl = (col: typeof qtyCol): React.CSSProperties => (col === qtyCol && t !== 'delivery' ? { fontWeight: 800, background: 'rgba(31,122,128,0.12)' } : {});
   const sum = (f: (l: CnInvoice['lines'][number]) => number) => invoice.lines.reduce((s, l) => s + f(l), 0);
-  const countOf = (l: CnInvoice['lines'][number]) => (t === 'delivery' ? l.qty : l.delivered);
-  const soldOf = (l: CnInvoice['lines'][number]) => (t === 'delivery' ? null : t === 'sold' ? l.qty : l.sold);
-  const retOf = (l: CnInvoice['lines'][number]) => (t === 'delivery' ? null : t === 'return' ? l.qty : l.returned);
+  const countOf = (l: CnInvoice['lines'][number]) => (t === 'delivery' || standalone ? l.qty : l.delivered);
+  const soldOf = (l: CnInvoice['lines'][number]) => (t === 'delivery' || standalone ? null : t === 'sold' ? l.qty : l.sold);
+  const retOf = (l: CnInvoice['lines'][number]) => (t === 'delivery' ? null : t === 'return' || standalone ? l.qty : l.returned);
   const remainingAfter = consignment ? consignment.lines.reduce((s, l) => s + remaining(l), 0) : null;
-  const totalLabel = t === 'delivery' ? 'قيمة البضاعة المسلَّمة' : t === 'sold' ? 'المبلغ المستحق عن المباع' : 'قيمة البضاعة المرتجعة';
+  const totalLabel = t === 'delivery' ? 'قيمة البضاعة المسلَّمة' : t === 'sold' ? 'المبلغ المستحق عن المباع' : standalone ? 'قيمة البضاعة المسحوبة' : 'قيمة البضاعة المرتجعة';
 
   return (
     <Shell testId={`cn-invoice-${t}`}>
@@ -84,7 +85,7 @@ export function InvoiceDocument({ invoice, storeName = 'حياة ديزاين', 
         <MetaBox label="رقم الفاتورة" value={invoice.number} mono />
         <MetaBox label="التاريخ" value={invoice.date} mono />
         <MetaBox label="العميل" value={invoice.customerName} />
-        <MetaBox label="رقم التصريف" value={invoice.consignmentNumber} mono />
+        {standalone ? <MetaBox label="النوع" value="سحب مستقل" /> : <MetaBox label="رقم التصريف" value={invoice.consignmentNumber} mono />}
       </div>
       <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
         <colgroup>
@@ -120,7 +121,7 @@ export function InvoiceDocument({ invoice, storeName = 'حياة ديزاين', 
             <td style={{ ...cell, color: '#fff', borderBottom: 'none', fontWeight: 800 }} colSpan={4}>الإجمالي الكلي</td>
             <td style={{ ...cell, color: '#fff', borderBottom: 'none' }} data-testid="cn-total-count">{sum(countOf)}</td>
             <td style={{ ...cell, color: '#fff', borderBottom: 'none', whiteSpace: 'nowrap' }} data-testid="cn-total-amount">{formatSar(invoice.totalAmount)}</td>
-            <td style={{ ...cell, color: '#fff', borderBottom: 'none' }}>{t === 'delivery' ? '' : sum(l => soldOf(l) || 0)}</td>
+            <td style={{ ...cell, color: '#fff', borderBottom: 'none' }}>{t === 'delivery' || standalone ? '' : sum(l => soldOf(l) || 0)}</td>
             <td style={{ ...cell, color: '#fff', borderBottom: 'none' }}>{t === 'delivery' ? '' : sum(l => retOf(l) || 0)}</td>
           </tr>
         </tbody>
@@ -138,7 +139,12 @@ export function InvoiceDocument({ invoice, storeName = 'حياة ديزاين', 
           </div>
         )}
       </div>
-      {t !== 'delivery' && (
+      {standalone && (
+        <div style={{ fontSize: 11, color: CN_COLORS.muted, marginTop: 8 }}>
+          سحب / مرتجع مستقل: بضاعة استُرجعت من العميل وغير مرتبطة بفاتورة تسليم. العدد = المرجع = الكمية المسحوبة، والإجمالي = سعر البيع × العدد.
+        </div>
+      )}
+      {t !== 'delivery' && !standalone && (
         <div style={{ fontSize: 11, color: CN_COLORS.muted, marginTop: 8 }}>
           الإجمالي = سعر البيع × {t === 'sold' ? 'المباع' : 'المرجع'} في هذه الفاتورة. العدد = الكمية المسلَّمة في التصريف.
         </div>
@@ -158,10 +164,12 @@ const fmtTotalsCells = (t: CnTotals) => [
 ];
 const totalsHead = ['المسلَّم', 'قيمة المسلَّم', 'المباع', 'قيمة المباع', 'المرجع', 'قيمة المرجع', 'المتبقي', 'قيمة المتبقي'];
 
-export function ReportDocument({ title, rowsByConsignment, rowsByProduct, totals, filterLabel }: {
+export function ReportDocument({ title, rowsByConsignment, rowsByProduct, totals, filterLabel, withdrawals = [], withdrawByProduct = [] }: {
   title: string; filterLabel: string; totals: CnTotals;
   rowsByConsignment: { c: Consignment; t: CnTotals }[]; rowsByProduct: ProductReportRow[];
+  withdrawals?: CnInvoice[]; withdrawByProduct?: ProductWithdrawRow[];
 }) {
+  const wt = withdrawalTotals(withdrawals);
   const small = { ...cell, fontSize: 11, padding: '5px 4px' };
   const head = { ...headCell, fontSize: 11, padding: '6px 4px' };
   return (
@@ -197,6 +205,37 @@ export function ReportDocument({ title, rowsByConsignment, rowsByProduct, totals
           ))}
         </tbody>
       </table>
+      {withdrawals.length > 0 && (
+        <>
+          <div style={{ fontWeight: 800, margin: '16px 0 6px' }}>السحب / المرتجع المستقل (غير مرتبط بتصريف)</div>
+          <table style={{ width: '100%', borderCollapse: 'collapse' }} data-testid="cn-report-doc-withdrawals">
+            <thead><tr><th style={head}>رقم السحب</th><th style={head}>العميل</th><th style={head}>التاريخ</th><th style={head}>المسحوب</th><th style={head}>قيمة المسحوب</th></tr></thead>
+            <tbody>
+              {withdrawals.map((w, i) => (
+                <tr key={w.id} style={{ background: i % 2 ? CN_COLORS.lavender : '#fff' }}>
+                  <td style={{ ...small, direction: 'ltr' }}>{w.number}</td><td style={small}>{w.customerName}</td><td style={small}>{w.date}</td>
+                  <td style={small}>{w.totalQty}</td><td style={{ ...small, whiteSpace: 'nowrap' }}>{formatSar(w.totalAmount)}</td>
+                </tr>
+              ))}
+              <tr style={{ background: CN_COLORS.teal }}>
+                <td style={{ ...small, color: '#fff', fontWeight: 800 }} colSpan={3}>إجمالي السحب المستقل</td>
+                <td style={{ ...small, color: '#fff', fontWeight: 800 }}>{wt.qty}</td><td style={{ ...small, color: '#fff', fontWeight: 800, whiteSpace: 'nowrap' }}>{formatSar(wt.amount)}</td>
+              </tr>
+            </tbody>
+          </table>
+          <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: 8 }}>
+            <thead><tr><th style={head}>المنتج</th><th style={head}>باركود</th><th style={head}>عدد المستندات</th><th style={head}>المسحوب</th><th style={head}>قيمة المسحوب</th></tr></thead>
+            <tbody>
+              {withdrawByProduct.map((r, i) => (
+                <tr key={r.productId} style={{ background: i % 2 ? CN_COLORS.lavender : '#fff' }}>
+                  <td style={{ ...small, fontWeight: 700 }}>{r.name}</td><td style={{ ...small, fontFamily: 'monospace', direction: 'ltr' }}>{r.barcode}</td>
+                  <td style={small}>{r.documents}</td><td style={small}>{r.qty}</td><td style={{ ...small, whiteSpace: 'nowrap' }}>{formatSar(r.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
     </Shell>
   );
 }

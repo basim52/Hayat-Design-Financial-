@@ -69,3 +69,17 @@ test('a deleted product barcode is never handed out again', async () => {
   assert.equal(p2.seq, 2);
   assert.notEqual(p2.barcode, p1.barcode);
 });
+
+test('standalone withdrawal works under the rules and keeps its own numbering', async () => {
+  const a = abu(); const b = umm();
+  const p = await a.addProduct({ name: 'منتج قديم', price: 12 });
+  const w1 = await a.createWithdrawal({ customerName: 'مكتبة الحياة', date: '2026-12-02', items: [{ productId: p.id, qty: 40 }] });
+  const w2 = await b.createWithdrawal({ customerName: 'مكتبة الحياة', date: '2026-12-03', items: [{ productId: p.id, qty: 3 }] });
+  assert.deepEqual([w1.number, w2.number], ['WDR-0001', 'WDR-0002']);
+  await assert.rejects(a.deleteProduct(p.id), /مستخدم/);
+  const res = await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).createWithdrawal({ customerName: 'x', date: '2026-12-04', items: [{ productId: p.id, qty: 1 }] })));
+  assert.deepEqual(res.map(r => r.seq).sort((x, y) => x - y), [3, 4, 5, 6, 7, 8, 9, 10]);
+  await b.deleteWithdrawal(w2.id);
+  const dbA = client(ABU.uid, ABU.email);
+  assert.equal((await getDocs(collection(dbA, 'consignmentInvoices'))).size, 9);
+});

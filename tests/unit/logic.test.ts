@@ -90,3 +90,24 @@ test('section and product reports aggregate across consignments; filters work', 
   assert.equal(filterConsignments([a, b], { from: '2026-11-15' }).length, 1);
   assert.equal(filterConsignments([a, b], { to: '2026-11-15' })[0].id, 'a');
 });
+
+test('standalone withdrawal (سحب مستقل): not capped by any delivery, validated, reported separately', async () => {
+  const { buildWithdrawalLines, filterWithdrawals, withdrawalTotals, productWithdrawalReport, INVOICE_LABELS, NUMBER_PREFIX } = await import('../../src/consignment/logic.ts');
+  assert.equal(NUMBER_PREFIX.withdraw, 'WDR');
+  assert.ok(INVOICE_LABELS.withdraw.includes('سحب'));
+  const lines = buildWithdrawalLines(products, { customerName: 'مكتبة الحياة', date: '2026-12-01', items: [{ productId: products[0].id, qty: 500 }, { productId: products[1].id, qty: 3 }] });
+  assert.equal(lines.length, 2);
+  assert.deepEqual(invoiceTotals(lines), { totalQty: 503, totalAmount: 500 * 3.5 + 45 });
+  assert.throws(() => buildWithdrawalLines(products, { customerName: '', date: '2026-12-01', items: [{ productId: products[0].id, qty: 1 }] }), CnValidationError);
+  assert.throws(() => buildWithdrawalLines(products, { customerName: 'x', date: '2026-12-01', items: [] }), CnValidationError);
+  assert.throws(() => buildWithdrawalLines(products, { customerName: 'x', date: '2026-12-01', items: [{ productId: products[0].id, qty: 1.5 }] }), CnValidationError);
+  assert.throws(() => buildWithdrawalLines(products, { customerName: 'x', date: '2026-12-01', items: [{ productId: 'nope', qty: 1 }] }), CnValidationError);
+  const w = (id: string, customerName: string, date: string, l = lines) => ({ id, type: 'withdraw', customerName, date, lines: l, ...invoiceTotals(l) }) as any;
+  const all = [w('a', 'مكتبة الحياة', '2026-11-01'), w('b', 'مكتبة أخرى', '2026-12-01'), { id: 'c', type: 'return', customerName: 'مكتبة الحياة', date: '2026-12-01', lines, totalQty: 1, totalAmount: 1 } as any];
+  assert.equal(filterWithdrawals(all, {}).length, 2);
+  assert.equal(filterWithdrawals(all, { customer: 'مكتبة أخرى' }).length, 1);
+  assert.equal(filterWithdrawals(all, { from: '2026-11-15' })[0].id, 'b');
+  assert.deepEqual(withdrawalTotals(filterWithdrawals(all, {})), { qty: 1006, amount: 3590 });
+  const rep = productWithdrawalReport(filterWithdrawals(all, {}));
+  assert.equal(rep[0].qty, 1000); assert.equal(rep[0].documents, 2);
+});

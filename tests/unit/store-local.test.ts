@@ -51,3 +51,47 @@ test('guest store: barcodes are sequential and never reused, flows produce numbe
   assert.equal(state.consignments.length, 0);
   assert.equal(state.invoices.length, 0);
 });
+
+test('return / withdrawal (مرتجع / سحب) can be taken in several partial steps while the consignment is open', async () => {
+  const storage = new MemoryStorage();
+  const store = createLocalStore({ uid: 'g' }, storage as unknown as Storage);
+  const p = await store.addProduct({ name: 'ستيكر A5', price: 3.5 });
+  const { consignment } = await store.createConsignment({ customerName: 'مكتبة الحياة', date: '2026-12-01', items: [{ productId: p.id, qty: 90 }] });
+  const r1 = await store.recordMovement(consignment.id, 'return', { date: '2026-12-02', qty: { [p.id]: 10 } });
+  const s1 = await store.recordMovement(consignment.id, 'sold', { date: '2026-12-05', qty: { [p.id]: 30 } });
+  const r2 = await store.recordMovement(consignment.id, 'return', { date: '2026-12-09', qty: { [p.id]: 5 } });
+  assert.deepEqual([r1.number, s1.number, r2.number], ['RET-0001', 'SAL-0001', 'RET-0002']);
+  await assert.rejects(store.recordMovement(consignment.id, 'return', { date: '2026-12-10', qty: { [p.id]: 46 } }), /المتبقي 45/);
+  const r3 = await store.recordMovement(consignment.id, 'return', { date: '2026-12-10', qty: { [p.id]: 45 } });
+  assert.equal(r3.number, 'RET-0003');
+  let state: any;
+  store.subscribe(s => (state = s))();
+  const l = state.consignments[0].lines[0];
+  assert.deepEqual([l.delivered, l.sold, l.returned], [90, 30, 60]);
+  await assert.rejects(store.recordMovement(consignment.id, 'return', { date: '2026-12-11', qty: { [p.id]: 1 } }));
+});
+
+test('guest store: standalone withdrawal with a product added on the spot; own WDR numbers; consignments untouched', async () => {
+  const storage = new MemoryStorage();
+  const store = createLocalStore({ uid: 'g' }, storage as unknown as Storage);
+  const a = await store.addProduct({ name: 'ستيكر A5', price: 3.5 });
+  const { consignment } = await store.createConsignment({ customerName: 'مكتبة الحياة', date: '2026-12-01', items: [{ productId: a.id, qty: 10 }] });
+  const old = await store.addProduct({ name: 'منتج قديم غير مسجل', description: 'كان عند المكتبة', price: 12 });
+  assert.equal(old.seq, 2);
+  const w1 = await store.createWithdrawal({ customerName: 'مكتبة الحياة', date: '2026-12-02', items: [{ productId: old.id, qty: 7 }, { productId: a.id, qty: 50 }] });
+  const w2 = await store.createWithdrawal({ customerName: 'مكتبة أخرى', date: '2026-12-03', items: [{ productId: old.id, qty: 1 }] });
+  assert.deepEqual([w1.number, w2.number], ['WDR-0001', 'WDR-0002']);
+  assert.equal(w1.consignmentId, '');
+  assert.equal(w1.totalAmount, 7 * 12 + 50 * 3.5);
+  let state: any;
+  store.subscribe(s => (state = s))();
+  assert.deepEqual(state.consignments[0].lines[0], { ...state.consignments[0].lines[0], delivered: 10, sold: 0, returned: 0 });
+  assert.equal(state.consignments[0].id, consignment.id);
+  await assert.rejects(store.deleteProduct(old.id), /مستخدم/);
+  await store.deleteWithdrawal(w2.id);
+  const w3 = await store.createWithdrawal({ customerName: 'مكتبة الحياة', date: '2026-12-04', items: [{ productId: old.id, qty: 2 }] });
+  assert.equal(w3.number, 'WDR-0003'); // numbers never reused
+  await store.deleteConsignment(consignment.id);
+  store.subscribe(s => (state = s))();
+  assert.deepEqual(state.invoices.map((i: any) => i.number).sort(), ['WDR-0001', 'WDR-0003']);
+});
