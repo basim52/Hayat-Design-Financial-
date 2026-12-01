@@ -12,8 +12,8 @@ import {
 } from 'firebase/firestore';
 import { barcodeForSeq } from './barcode.ts';
 import {
-  applyMovement, buildDeliveryLines, buildInvoiceLines, CnValidationError, formatDocNumber, invoiceTotals, round2, validateProductInput,
-  type CnCounterName, type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type DeliveryInput, type MovementInput,
+  applyMovement, buildDeliveryLines, buildWithdrawalLines, buildInvoiceLines, CnValidationError, formatDocNumber, invoiceTotals, round2, validateProductInput,
+  type CnCounterName, type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type DeliveryInput, type MovementInput, type WithdrawalInput,
 } from './logic.ts';
 
 export const CN_COLLECTIONS = {
@@ -42,6 +42,9 @@ export interface ConsignmentStore {
   createConsignment(input: DeliveryInput): Promise<{ consignment: Consignment; invoice: CnInvoice }>;
   recordMovement(consignmentId: string, type: CnMovementType, input: MovementInput): Promise<CnInvoice>;
   deleteConsignment(id: string): Promise<void>;
+  /** Standalone withdrawal (سحب / مرتجع مستقل), not tied to a consignment and not capped by a delivery. */
+  createWithdrawal(input: WithdrawalInput): Promise<CnInvoice>;
+  deleteWithdrawal(id: string): Promise<void>;
 }
 
 function cleanProduct(input: ProductInput) {
@@ -50,8 +53,8 @@ function cleanProduct(input: ProductInput) {
   return { name: input.name.trim(), description: (input.description || '').trim(), price: round2(input.price) };
 }
 
-function isUsed(consignments: Consignment[], productId: string) {
-  return consignments.some(c => c.lines.some(l => l.productId === productId));
+function isUsed(consignments: Consignment[], productId: string, invoices: CnInvoice[] = []) {
+  return consignments.some(c => c.lines.some(l => l.productId === productId)) || invoices.some(i => i.lines.some(l => l.productId === productId));
 }
 
 /* ------------------------------ Firestore ------------------------------ */
@@ -124,8 +127,8 @@ export function createFirestoreStore(db: Firestore, user: CnUser): ConsignmentSt
 
     async deleteProduct(id) {
       // Barcodes are never reused: the counter only moves forward, deleting a product leaves a gap.
-      const snap = await getDocs(col(CN_COLLECTIONS.consignments));
-      if (isUsed(snap.docs.map(d => d.data() as Consignment), id)) throw new CnValidationError('لا يمكن حذف منتج مستخدم في تصريف');
+      const [snap, ws] = await Promise.all([getDocs(col(CN_COLLECTIONS.consignments)), getDocs(query(col(CN_COLLECTIONS.invoices), where('type', '==', 'withdraw')))]);
+      if (isUsed(snap.docs.map(d => d.data() as Consignment), id, ws.docs.map(d => d.data() as CnInvoice))) throw new CnValidationError('لا يمكن حذف منتج مستخدم في تصريف');
       const batch = writeBatch(db);
       batch.delete(doc(db, CN_COLLECTIONS.products, id));
       await batch.commit();
@@ -180,6 +183,33 @@ export function createFirestoreStore(db: Firestore, user: CnUser): ConsignmentSt
         tx.set(iRef, invoice);
         return { ...invoice, id: iRef.id };
       });
+    },
+
+    async createWithdrawal(input) {
+      return runWithRetry(db, async tx => {
+        const ids = [...new Set(input.items.filter(i => i.qty).map(i => i.productId))];
+        const products: CnProduct[] = [];
+        for (const id of ids) {
+          const s = await tx.get(doc(db, CN_COLLECTIONS.products, id));
+          if (s.exists()) products.push({ ...(s.data() as any), id: s.id });
+        }
+        const lines = buildWithdrawalLines(products, input);
+        const ic = await nextSeq(tx, 'withdraw');
+        const iRef = doc(col(CN_COLLECTIONS.invoices));
+        const invoice: Omit<CnInvoice, 'id'> = {
+          type: 'withdraw', seq: ic.seq, number: formatDocNumber('withdraw', ic.seq), consignmentId: '', consignmentNumber: '',
+          customerName: input.customerName.trim(), date: input.date, notes: (input.notes || '').trim(), lines, ...invoiceTotals(lines), ...owner(), createdAt: serverTimestamp(),
+        };
+        bump(tx, ic);
+        tx.set(iRef, invoice);
+        return { ...invoice, id: iRef.id };
+      });
+    },
+
+    async deleteWithdrawal(id) {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, CN_COLLECTIONS.invoices, id));
+      await batch.commit();
     },
 
     async deleteConsignment(id) {
@@ -245,7 +275,7 @@ export function createLocalStore(user: CnUser, storage: Storage = localStorage):
     },
     async deleteProduct(pid) {
       const s = snapshot();
-      if (isUsed(s.consignments, pid)) throw new CnValidationError('لا يمكن حذف منتج مستخدم في تصريف');
+      if (isUsed(s.consignments, pid, s.invoices)) throw new CnValidationError('لا يمكن حذف منتج مستخدم في تصريف');
       s.products = s.products.filter(p => p.id !== pid);
       save(s);
     },
@@ -287,6 +317,23 @@ export function createLocalStore(user: CnUser, storage: Storage = localStorage):
       s.invoices.push(invoice);
       save(s);
       return invoice;
+    },
+    async createWithdrawal(input) {
+      const s = snapshot();
+      const lines = buildWithdrawalLines(s.products, input);
+      const seq = next(s, 'withdraw');
+      const invoice: CnInvoice = {
+        id: id('wdr'), type: 'withdraw', seq, number: formatDocNumber('withdraw', seq), consignmentId: '', consignmentNumber: '',
+        customerName: input.customerName.trim(), date: input.date, notes: (input.notes || '').trim(), lines, ...invoiceTotals(lines), ...owner(), createdAt: now(),
+      };
+      s.invoices.push(invoice);
+      save(s);
+      return invoice;
+    },
+    async deleteWithdrawal(wid) {
+      const s = snapshot();
+      s.invoices = s.invoices.filter(i => !(i.id === wid && i.type === 'withdraw'));
+      save(s);
     },
     async deleteConsignment(cid) {
       const s = snapshot();

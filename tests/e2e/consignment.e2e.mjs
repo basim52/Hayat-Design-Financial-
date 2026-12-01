@@ -180,6 +180,44 @@ for (const vp of VIEWPORTS) {
     });
     await shot('06-consignment-detail');
 
+    await check(`${vp.name}: standalone «سحب / مرتجع مستقل» with a product added on the spot`, async () => {
+      await page.getByTestId('cn-withdraw-btn').click();
+      await page.getByTestId('cn-withdraw-modal').waitFor();
+      assert.equal(await page.getByTestId('cn-withdraw-customer').inputValue(), 'مكتبة الحياة');
+      await page.getByTestId('cn-withdraw-addproduct').click();
+      await page.getByTestId('cn-wnp-name').fill('لوحة قديمة');
+      await page.getByTestId('cn-wnp-desc').fill('كانت عند المكتبة قبل النظام');
+      await page.getByTestId('cn-wnp-price').fill('45');
+      await page.getByTestId('cn-wnp-add').click();
+      await page.getByTestId('cn-withdraw-row').filter({ hasText: '6281001000075' }).waitFor();
+      const rows = page.getByTestId('cn-withdraw-row');
+      const newRow = rows.filter({ hasText: 'لوحة قديمة' });
+      assert.equal(await newRow.getByTestId('cn-withdraw-qty').inputValue(), '1');
+      await newRow.getByTestId('cn-withdraw-qty').fill('4');
+      const sticker = rows.filter({ hasText: 'ستيكر A5' });
+      await sticker.locator('input[type=checkbox]').check();
+      await sticker.getByTestId('cn-withdraw-qty').fill('10'); // not capped by any delivery
+      assert.equal(await page.getByTestId('cn-withdraw-total-qty').innerText(), '14');
+      await page.waitForTimeout(3800);
+      await shot('06b-withdraw-modal');
+      await visibleInViewport(page, '[data-testid="cn-withdraw-submit"]');
+      await page.getByTestId('cn-withdraw-submit').click();
+      const doc = page.locator('[data-testid="cn-preview"] [data-testid="cn-invoice-withdraw"]');
+      await doc.waitFor();
+      assert.equal(await doc.getByTestId('cn-total-amount').innerText(), '215.00 ر.س');
+      assert.equal(await doc.getByTestId('cn-total-count').innerText(), '14');
+      assert.ok((await page.getByTestId('cn-preview-modal').innerText()).includes('WDR-0001'));
+      await page.waitForTimeout(300);
+      await shot('06c-withdraw-invoice-modal');
+      await printToPdf(page, 'printed-withdraw-invoice');
+      await page.getByLabel('إغلاق').click();
+      await page.getByTestId('cn-withdraw-list').waitFor();
+      assert.equal(await page.getByTestId('cn-total-standalone').first().innerText(), '215.00 ر.س');
+      // the consignment itself is untouched by the standalone withdrawal
+      assert.equal(await page.getByTestId('cn-total-delivered').first().innerText(), '1,868.00 ر.س');
+      await shot('06d-withdraw-list', { fullPage: true });
+    });
+
     await check(`${vp.name}: section totals and reports`, async () => {
       assert.equal(await page.getByTestId('cn-total-delivered').first().innerText(), '1,868.00 ر.س');
       assert.equal(await page.getByTestId('cn-total-sold').first().innerText(), '1,325.80 ر.س');
@@ -187,6 +225,7 @@ for (const vp of VIEWPORTS) {
       assert.equal(await page.getByTestId('cn-total-remaining').first().innerText(), '0.00 ر.س');
       await page.getByTestId('cn-tab-reports').click();
       await page.getByTestId('cn-report-by-product').waitFor();
+      assert.equal(await page.getByTestId('cn-report-withdraw-total').innerText(), '215.00 ر.س');
       const opts = await page.getByTestId('cn-report-customer').locator('option').allInnerTexts();
       assert.equal(opts[0], 'الجميع');
       await shot('07-reports', { fullPage: true });
@@ -235,6 +274,23 @@ for (const vp of VIEWPORTS) {
       await page.getByTestId('cn-tab-reports').click();
       await noPageOverflow(page);
       await shot('05-reports', { fullPage: true });
+      // standalone withdrawal button and modal usable
+      await page.getByTestId('cn-tab-consignments').click();
+      await page.evaluate(() => { window.scrollTo(0, 0); document.querySelectorAll('*').forEach(e => { if (e.scrollTop) e.scrollTop = 0; }); });
+      await visibleInViewport(page, '[data-testid="cn-withdraw-btn"]');
+      await shot('06b-withdraw-button');
+      await page.getByTestId('cn-withdraw-btn').click();
+      await page.getByTestId('cn-withdraw-all').check();
+      await visibleInViewport(page, '[data-testid="cn-withdraw-submit"]');
+      await shot('07-withdraw-modal');
+      await page.getByLabel('إغلاق').click();
+      if (!vp.twoCol) await page.getByText('كل التصريفات').click().catch(() => {});
+      await page.getByTestId('cn-view-withdraw').first().click();
+      await page.locator('[data-testid="cn-preview"] [data-testid="cn-invoice-withdraw"]').waitFor();
+      for (const b of ['cn-print', 'cn-download-pdf', 'cn-share']) await visibleInViewport(page, `[data-testid="${b}"]`);
+      await page.waitForTimeout(300);
+      await shot('08-withdraw-invoice-modal');
+      await page.getByLabel('إغلاق').click();
       // new consignment modal submit visible
       await page.getByTestId('cn-tab-consignments').click();
       await page.getByTestId('cn-new-btn').click();
@@ -256,6 +312,11 @@ await (async () => {
     const out = execFileSync('zbarimg', ['--quiet', '-Sdisable', '-Sean13.enable', `${OUT}/scan-300dpi.png`]).toString();
     const codes = [...out.matchAll(/EAN-13:(\d{13})/g)].map(m => m[1]).sort();
     assert.deepEqual(codes, ['6281001000013', '6281001000020', '6281001000037', '6281001000044', '6281001000051', '6281001000068']);
+  });
+  await check('printed withdraw invoice barcodes decode with zbarimg', async () => {
+    execFileSync('pdftoppm', ['-png', '-r', '300', '-f', '1', '-l', '1', '-singlefile', `${OUT}/printed-withdraw-invoice.pdf`, `${OUT}/scan-withdraw-300dpi`]);
+    const out = execFileSync('zbarimg', ['--quiet', '-Sdisable', '-Sean13.enable', `${OUT}/scan-withdraw-300dpi.png`]).toString();
+    assert.deepEqual([...out.matchAll(/EAN-13:(\d{13})/g)].map(m => m[1]).sort(), ['6281001000013', '6281001000075']);
   });
   await check('printed label sheet barcodes decode with zbarimg', async () => {
     execFileSync('pdftoppm', ['-png', '-r', '300', '-f', '1', '-l', '1', '-singlefile', `${OUT}/printed-barcode-labels.pdf`, `${OUT}/scan-labels-300dpi`]);

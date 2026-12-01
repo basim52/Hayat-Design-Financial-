@@ -4,8 +4,9 @@
  * Nothing here reads or writes the app's other sections (revenues, invoices, budgets...).
  */
 
-export type CnInvoiceType = 'delivery' | 'sold' | 'return';
-export type CnMovementType = Exclude<CnInvoiceType, 'delivery'>;
+/** 'withdraw' is a standalone withdrawal (سحب / مرتجع مستقل) not tied to any consignment. */
+export type CnInvoiceType = 'delivery' | 'sold' | 'return' | 'withdraw';
+export type CnMovementType = 'sold' | 'return';
 export type CnCounterName = 'barcode' | 'consignment' | CnInvoiceType;
 
 export const DEFAULT_CUSTOMER = 'مكتبة الحياة';
@@ -14,6 +15,7 @@ export const INVOICE_LABELS: Record<CnInvoiceType, string> = {
   delivery: 'فاتورة تسليم (تصريف)',
   sold: 'فاتورة مبيعات',
   return: 'فاتورة مرتجع',
+  withdraw: 'فاتورة سحب / مرتجع مستقل',
 };
 
 export const NUMBER_PREFIX: Record<'consignment' | CnInvoiceType, string> = {
@@ -21,6 +23,7 @@ export const NUMBER_PREFIX: Record<'consignment' | CnInvoiceType, string> = {
   delivery: 'DLV',
   sold: 'SAL',
   return: 'RET',
+  withdraw: 'WDR',
 };
 
 export interface CnProduct {
@@ -76,6 +79,7 @@ export interface CnInvoiceLine {
 
 export interface CnInvoice {
   id: string;
+  // For type 'withdraw' consignmentId and consignmentNumber are empty strings.
   type: CnInvoiceType;
   seq: number;
   number: string;
@@ -255,4 +259,61 @@ export function filterConsignments(cs: Consignment[], f: { customer?: string; fr
     (!f.customer || f.customer === '__all__' || c.customerName === f.customer) &&
     (!f.from || c.date >= f.from) &&
     (!f.to || c.date <= f.to));
+}
+
+/* ---------------- standalone withdrawals (سحب / مرتجع مستقل) ---------------- */
+
+export interface WithdrawalInput {
+  customerName: string;
+  date: string;
+  notes?: string;
+  items: { productId: string; qty: number }[];
+}
+
+/**
+ * Lines of a standalone withdrawal: goods taken back from a customer that were placed there before
+ * the system was used, so no delivery invoice caps the quantity.
+ */
+export function buildWithdrawalLines(products: CnProduct[], input: WithdrawalInput): CnInvoiceLine[] {
+  const errs: string[] = [];
+  if (!input.customerName || !input.customerName.trim()) errs.push('اسم العميل مطلوب');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date || '')) errs.push('التاريخ غير صحيح');
+  const seen = new Set<string>();
+  const lines: CnInvoiceLine[] = [];
+  for (const it of input.items) {
+    if (!it.qty) continue;
+    const p = products.find(x => x.id === it.productId);
+    if (!p) { errs.push('منتج غير موجود'); continue; }
+    if (seen.has(p.id)) { errs.push(`المنتج مكرر: ${p.name}`); continue; }
+    if (!Number.isInteger(it.qty) || it.qty < 0) { errs.push(`كمية غير صحيحة: ${p.name}`); continue; }
+    seen.add(p.id);
+    lines.push({ productId: p.id, barcode: p.barcode, name: p.name, description: p.description || '', price: round2(p.price), qty: it.qty, delivered: 0, sold: 0, returned: 0 });
+  }
+  if (!lines.length && !errs.length) errs.push('اختر منتجاً واحداً على الأقل وحدد العدد');
+  if (errs.length) throw new CnValidationError(errs[0], errs);
+  return lines;
+}
+
+export const isStandaloneWithdrawal = (i: Pick<CnInvoice, 'type'>) => i.type === 'withdraw';
+
+export function filterWithdrawals(invoices: CnInvoice[], f: { customer?: string; from?: string; to?: string }) {
+  return invoices.filter(i => isStandaloneWithdrawal(i) &&
+    (!f.customer || f.customer === '__all__' || i.customerName === f.customer) &&
+    (!f.from || i.date >= f.from) && (!f.to || i.date <= f.to));
+}
+
+export function withdrawalTotals(ws: CnInvoice[]): QtyAmount {
+  return { qty: ws.reduce((s, w) => s + w.totalQty, 0), amount: round2(ws.reduce((s, w) => s + w.totalAmount, 0)) };
+}
+
+export interface ProductWithdrawRow { productId: string; barcode: string; name: string; qty: number; amount: number; documents: number }
+
+export function productWithdrawalReport(ws: CnInvoice[]): ProductWithdrawRow[] {
+  const map = new Map<string, ProductWithdrawRow>();
+  for (const w of ws) for (const l of w.lines) {
+    let r = map.get(l.productId);
+    if (!r) { r = { productId: l.productId, barcode: l.barcode, name: l.name, qty: 0, amount: 0, documents: 0 }; map.set(l.productId, r); }
+    r.qty += l.qty; r.amount += l.qty * l.price; r.documents += 1;
+  }
+  return [...map.values()].map(r => ({ ...r, amount: round2(r.amount) })).sort((a, b) => b.amount - a.amount || a.barcode.localeCompare(b.barcode));
 }

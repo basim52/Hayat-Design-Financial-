@@ -103,3 +103,51 @@ test('existing ledger rules are unchanged (regression)', async () => {
   await denied(getDocs(collection(abu, 'somethingElse')));
   assert.ok(true);
 });
+
+test('standalone withdrawal rules: own counter, no consignment, immutable', async () => {
+  const db = client(ABU.uid, ABU.email);
+  const store = createFirestoreStore(db, ABU);
+  const p = await store.addProduct({ name: 'x', price: 2 });
+  const line = { productId: p.id, barcode: p.barcode, name: 'x', description: '', price: 2, qty: 1, delivered: 0, sold: 0, returned: 0 };
+  const base = { type: 'withdraw', seq: 1, number: 'WDR-0001', consignmentId: '', consignmentNumber: '', customerName: 'مكتبة الحياة', date: '2026-12-01', notes: '', lines: [line], totalQty: 1, totalAmount: 2, userId: ABU.uid };
+  // without bumping the withdraw counter
+  await denied(setDoc(doc(db, 'consignmentInvoices', 'w0'), base));
+  // counter cannot jump
+  await denied(setDoc(doc(db, 'consignmentCounters', 'withdraw'), { last: 2 }));
+  // must not claim a consignment
+  let b = writeBatch(db);
+  b.set(doc(db, 'consignmentCounters', 'withdraw'), { last: 1 });
+  b.set(doc(db, 'consignmentInvoices', 'w1'), { ...base, consignmentId: 'abc' });
+  await denied(b.commit());
+  // empty lines / missing customer refused
+  b = writeBatch(db);
+  b.set(doc(db, 'consignmentCounters', 'withdraw'), { last: 1 });
+  b.set(doc(db, 'consignmentInvoices', 'w1'), { ...base, lines: [] });
+  await denied(b.commit());
+  b = writeBatch(db);
+  b.set(doc(db, 'consignmentCounters', 'withdraw'), { last: 1 });
+  b.set(doc(db, 'consignmentInvoices', 'w1'), { ...base, customerName: '' });
+  await denied(b.commit());
+  // other user's uid refused
+  b = writeBatch(db);
+  b.set(doc(db, 'consignmentCounters', 'withdraw'), { last: 1 });
+  b.set(doc(db, 'consignmentInvoices', 'w1'), { ...base, userId: UMM.uid });
+  await denied(b.commit());
+  // a sold/return invoice still needs its consignment
+  b = writeBatch(db);
+  b.set(doc(db, 'consignmentCounters', 'sold'), { last: 1 });
+  b.set(doc(db, 'consignmentInvoices', 'loose2'), { ...base, type: 'return' });
+  await denied(b.commit());
+  // valid batch passes, cannot be edited, can be deleted by either account; stranger cannot
+  b = writeBatch(db);
+  b.set(doc(db, 'consignmentCounters', 'withdraw'), { last: 1 });
+  b.set(doc(db, 'consignmentInvoices', 'w1'), base);
+  await b.commit();
+  const umm = client(UMM.uid, UMM.email);
+  await denied(updateDoc(doc(umm, 'consignmentInvoices', 'w1'), { totalAmount: 1 }));
+  await denied(deleteDoc(doc(client(STRANGER.uid, STRANGER.email), 'consignmentInvoices', 'w1')));
+  await deleteDoc(doc(umm, 'consignmentInvoices', 'w1'));
+  // a delivery invoice still cannot be deleted while its consignment exists
+  const { invoice } = await store.createConsignment({ customerName: 'مكتبة الحياة', date: '2026-12-01', items: [{ productId: p.id, qty: 5 }] });
+  await denied(deleteDoc(doc(db, 'consignmentInvoices', invoice.id)));
+});

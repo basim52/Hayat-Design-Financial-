@@ -30,7 +30,7 @@ service cloud.firestore {
 
     match /consignmentCounters/{name} {
       allow read: if sharedLedger();
-      allow create: if sharedLedger() && name in ['barcode', 'consignment', 'delivery', 'sold', 'return']
+      allow create: if sharedLedger() && name in ['barcode', 'consignment', 'delivery', 'sold', 'return', 'withdraw']
         && request.resource.data.keys().hasOnly(['last', 'updatedAt']) && request.resource.data.last == 1;
       allow update: if sharedLedger() && request.resource.data.keys().hasOnly(['last', 'updatedAt'])
         && request.resource.data.last == resource.data.last + 1;
@@ -69,14 +69,20 @@ service cloud.firestore {
     }
     match /consignmentInvoices/{id} {
       allow read: if sharedLedger();
-      allow create: if sharedLedger() && validCreate()
-        && request.resource.data.type in ['delivery', 'sold', 'return']
-        && cnTakesNext(request.resource.data.type, request.resource.data.seq)
-        && existsAfter(cnConsignment(request.resource.data.consignmentId))
-        && getAfter(cnConsignment(request.resource.data.consignmentId)).data.lastInvoiceId == id;
+      allow create: if sharedLedger() && validCreate() && (
+        (request.resource.data.type in ['delivery', 'sold', 'return']
+          && cnTakesNext(request.resource.data.type, request.resource.data.seq)
+          && existsAfter(cnConsignment(request.resource.data.consignmentId))
+          && getAfter(cnConsignment(request.resource.data.consignmentId)).data.lastInvoiceId == id)
+        // Standalone withdrawal (سحب / مرتجع مستقل): no consignment, its own counter.
+        || (request.resource.data.type == 'withdraw'
+          && cnTakesNext('withdraw', request.resource.data.seq)
+          && request.resource.data.consignmentId == ''
+          && request.resource.data.lines is list && request.resource.data.lines.size() > 0 && request.resource.data.lines.size() <= 400
+          && request.resource.data.customerName is string && request.resource.data.customerName.size() > 0));
       allow update: if false;
-      // Invoices are removed only together with their consignment.
-      allow delete: if sharedLedger() && !existsAfter(cnConsignment(resource.data.consignmentId));
+      // Consignment invoices are removed only together with their consignment; a standalone withdrawal on its own.
+      allow delete: if sharedLedger() && (resource.data.type == 'withdraw' || !existsAfter(cnConsignment(resource.data.consignmentId)));
     }
   }
 }

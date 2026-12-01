@@ -29,3 +29,17 @@ npm run build && npx vite preview --port 4317 &
 BASE_URL=http://127.0.0.1:4317/ npm run test:e2e   # Playwright: 1280x650, 1024x600, 800x1280, 390x844 + فحص الباركود بـ zbarimg
 ```
 لقطات الشاشة وملفات PDF المطبوعة في `docs/screenshots/consignment/`.
+
+## سحب / مرتجع مستقل (Standalone withdrawal)
+
+- The «سحب / مرتجع مستقل» button in the section header issues a withdrawal document **not tied to any delivery invoice**. It is for goods that were at the customer before the system existed.
+- The customer defaults to «مكتبة الحياة». You can pick existing section products (with «الجميع») or add a new product on the spot; a new product gets the next sequential EAN-13 barcode as usual.
+- Numbers: `WDR-0001`, `WDR-0002`, … from their own counter `consignmentCounters/withdraw`. Numbers are never reused, even after a delete.
+- Storage: `consignmentInvoices` with `type: 'withdraw'` and `consignmentId: ''`.
+- Withdrawals are not capped by any delivery and do not change any consignment's delivered/sold/returned/remaining figures.
+- Reports show them on their own: the «السحب المستقل» card, a per-document table and a per-product table.
+- The per-consignment «فاتورة مرتجع» button is unchanged.
+- Firestore rules additions (emulator-tested; need a separate deploy after approval):
+  - `withdraw` is added to the allowed counter names;
+  - invoice create gets a second branch: `type == 'withdraw'` + takes the next `withdraw` counter value + `consignmentId == ''` + non-empty `lines` (≤ 400) + non-empty `customerName`;
+  - invoice delete is allowed for `type == 'withdraw'`; other invoices still go only together with their consignment.

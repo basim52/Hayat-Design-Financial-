@@ -8,7 +8,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { format } from 'date-fns';
 import {
-  Package, Plus, Printer, Download, Share2, X, Trash2, Edit, FileText, BarChart3, Boxes, ArrowRight, Search, Undo2, ShoppingBag, Tag,
+  Package, Plus, Printer, PackageMinus, Download, Share2, X, Trash2, Edit, FileText, BarChart3, Boxes, ArrowRight, Search, Undo2, ShoppingBag, Tag,
 } from 'lucide-react';
 import { DialogModal, type DialogState } from '../components/ConfirmModal';
 import { BarcodeImage, InvoiceDocument, LabelsDocument, ReportDocument } from './documents';
@@ -16,8 +16,8 @@ import { elementToPdfBlob, downloadBlob, printMountedDocument, shareOrDownloadPd
 import { createFirestoreStore, createLocalStore, type CnState, type ConsignmentStore } from './store';
 import {
   CnValidationError, consignmentStatus, consignmentTotals, DEFAULT_CUSTOMER, filterConsignments, formatSar, INVOICE_LABELS,
-  productReport, remaining, sectionTotals, validateMovement,
-  type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type CnTotals,
+  productReport, remaining, sectionTotals, validateMovement, filterWithdrawals, withdrawalTotals, productWithdrawalReport,
+  type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type CnTotals, type QtyAmount, type WithdrawalInput,
 } from './logic';
 
 const today = () => format(new Date(), 'yyyy-MM-dd');
@@ -44,6 +44,7 @@ export default function ConsignmentView({ user, services, settings }: { user: an
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileDetail, setMobileDetail] = useState(false);
   const [showNew, setShowNew] = useState(false);
+  const [showWithdraw, setShowWithdraw] = useState(false);
   const [movement, setMovement] = useState<{ consignmentId: string; type: CnMovementType } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const storeName = settings?.storeName || 'حياة ديزاين';
@@ -51,6 +52,8 @@ export default function ConsignmentView({ user, services, settings }: { user: an
   const consignments = useMemo(() => [...state.consignments].sort((a, b) => b.seq - a.seq), [state.consignments]);
   const products = useMemo(() => [...state.products].sort((a, b) => a.seq - b.seq), [state.products]);
   const totals = useMemo(() => sectionTotals(state.consignments), [state.consignments]);
+  const withdrawals = useMemo(() => state.invoices.filter(i => i.type === 'withdraw').sort((a, b) => b.seq - a.seq), [state.invoices]);
+  const customers = useMemo(() => [...new Set([DEFAULT_CUSTOMER, ...state.consignments.map(c => c.customerName), ...withdrawals.map(w => w.customerName)])], [state.consignments, withdrawals]);
   const selected = consignments.find(c => c.id === selectedId) || consignments[0] || null;
 
   useEffect(() => { if (toast) { const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t); } }, [toast]);
@@ -76,10 +79,16 @@ export default function ConsignmentView({ user, services, settings }: { user: an
           <h2 className="text-2xl font-bold text-hayat-navy flex items-center gap-2"><Boxes className="text-teal-700" size={26} /> فواتير التصريف</h2>
           <p className="text-xs sm:text-sm font-semibold text-slate-600 mt-1">قسم مستقل: منتجاته وباركوداته وحساباته وتقاريره منفصلة عن بقية أقسام النظام.</p>
         </div>
-        <button onClick={() => { setTab('consignments'); setShowNew(true); }} disabled={!products.length}
-          className="self-start sm:self-auto inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-new-btn">
-          <Plus size={18} /> تصريف جديد
-        </button>
+        <div className="flex flex-wrap gap-2 self-start sm:self-auto">
+          <button onClick={() => { setTab('consignments'); setShowNew(true); }} disabled={!products.length}
+            className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-new-btn">
+            <Plus size={18} /> تصريف جديد
+          </button>
+          <button onClick={() => setShowWithdraw(true)} title="سحب بضاعة من العميل غير مرتبطة بفاتورة تسليم"
+            className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-withdraw-btn">
+            <PackageMinus size={18} /> سحب / مرتجع مستقل
+          </button>
+        </div>
       </header>
 
       {state.error && (
@@ -88,7 +97,7 @@ export default function ConsignmentView({ user, services, settings }: { user: an
         </div>
       )}
 
-      <TotalsCards totals={totals} />
+      <TotalsCards totals={totals} standalone={withdrawalTotals(withdrawals)} />
 
       <div className="grid grid-cols-3 gap-1.5 bg-white border border-hayat-border/60 rounded-2xl p-1.5 w-full lg:w-fit" role="tablist">
         {([
@@ -114,6 +123,13 @@ export default function ConsignmentView({ user, services, settings }: { user: an
               <div className={`${mobileDetail ? 'hidden lg:block' : ''}`}>
                 <ConsignmentList consignments={consignments} selectedId={selected?.id} hasProducts={!!products.length}
                   onSelect={id => { setSelectedId(id); setMobileDetail(true); }} onNew={() => setShowNew(true)} goProducts={() => setTab('products')} />
+                {withdrawals.length > 0 && (
+                  <WithdrawalList withdrawals={withdrawals} onOpen={openInvoice}
+                    onDelete={w => setDialog({
+                      isOpen: true, type: 'danger', title: 'حذف السحب', message: `حذف ${w.number}؟ رقمه لن يُعاد استخدامه.`, confirmLabel: 'نعم، احذف', cancelLabel: 'إلغاء',
+                      onConfirm: () => run(() => store.deleteWithdrawal(w.id), () => setToast('تم حذف السحب')),
+                    })} />
+                )}
               </div>
               <div className={`${mobileDetail ? '' : 'hidden lg:block'}`}>
                 {selected ? (
@@ -129,14 +145,18 @@ export default function ConsignmentView({ user, services, settings }: { user: an
               </div>
             </div>
           )}
-          {tab === 'reports' && <ReportsTab consignments={state.consignments} onPrint={filter => setPreview({ kind: 'report', filter })} />}
+          {tab === 'reports' && <ReportsTab consignments={state.consignments} withdrawals={withdrawals} onPrint={filter => setPreview({ kind: 'report', filter })} />}
         </>
       )}
 
       {showNew && (
-        <NewConsignmentModal products={products} customers={[...new Set([DEFAULT_CUSTOMER, ...state.consignments.map(c => c.customerName)])]}
+        <NewConsignmentModal products={products} customers={customers}
           onClose={() => setShowNew(false)}
           onSubmit={input => run(() => store.createConsignment(input), r => { setShowNew(false); setSelectedId(r.consignment.id); setMobileDetail(true); openInvoice(r.invoice); })} />
+      )}
+      {showWithdraw && (
+        <WithdrawalModal products={products} customers={customers} store={store} run={run} setToast={setToast} onClose={() => setShowWithdraw(false)}
+          onSubmit={input => run(() => store.createWithdrawal(input), inv => { setShowWithdraw(false); setTab('consignments'); openInvoice(inv); })} />
       )}
       {movement && (() => {
         const c = state.consignments.find(x => x.id === movement.consignmentId);
@@ -156,17 +176,18 @@ export default function ConsignmentView({ user, services, settings }: { user: an
 
 /* ------------------------------ pieces ------------------------------ */
 
-function TotalsCards({ totals }: { totals: CnTotals }) {
+function TotalsCards({ totals, standalone }: { totals: CnTotals; standalone?: QtyAmount }) {
   const items = [
     { k: 'delivered', label: 'المسلَّم للعملاء', t: totals.delivered, cls: 'text-hayat-navy' },
     { k: 'sold', label: 'المباع (المستحق)', t: totals.sold, cls: 'text-emerald-700' },
     { k: 'returned', label: 'المرتجع', t: totals.returned, cls: 'text-rose-700' },
     { k: 'remaining', label: 'المتبقي لدى العملاء', t: totals.remaining, cls: 'text-teal-700' },
-  ] as const;
+    ...(standalone ? [{ k: 'standalone', label: 'السحب المستقل', t: standalone, cls: 'text-amber-700' }] : []),
+  ];
   return (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3" data-testid="cn-totals">
+    <div className={`grid grid-cols-2 gap-2.5 sm:gap-3 ${standalone ? 'sm:grid-cols-3 xl:grid-cols-5' : 'lg:grid-cols-4'}`} data-testid="cn-totals">
       {items.map(i => (
-        <div key={i.k} className="bg-white border border-hayat-border/60 rounded-2xl p-3 sm:p-4 shadow-hayat">
+        <div key={i.k} className={`bg-white border border-hayat-border/60 rounded-2xl p-3 sm:p-4 shadow-hayat ${i.k === 'standalone' ? 'col-span-2 sm:col-span-1' : ''}`}>
           <div className="text-[11px] sm:text-xs font-bold text-slate-500">{i.label}</div>
           <div className={`text-base sm:text-lg font-bold ${i.cls}`} data-testid={`cn-total-${i.k}`}>{formatSar(i.t.amount)}</div>
           <div className="text-[11px] font-semibold text-slate-500">{i.t.qty} قطعة</div>
@@ -550,11 +571,13 @@ function PreviewModal({ preview, state, storeName, onClose }: { preview: Preview
   } else {
     const reportFilter = preview.filter;
     const cs = filterConsignments(state.consignments, reportFilter).sort((a, b) => a.seq - b.seq);
+    const wsR = filterWithdrawals(state.invoices, reportFilter).sort((a, b) => a.seq - b.seq);
     title = 'تقرير التصريف';
     filename = `تقرير_التصريف_${today()}.pdf`;
     shareText = title;
     doc = <ReportDocument title="تقرير التصريف" filterLabel={reportFilterLabel(reportFilter)} totals={sectionTotals(cs)}
-      rowsByConsignment={cs.map(c => ({ c, t: consignmentTotals(c) }))} rowsByProduct={productReport(cs)} />;
+      rowsByConsignment={cs.map(c => ({ c, t: consignmentTotals(c) }))} rowsByProduct={productReport(cs)}
+      withdrawals={wsR} withdrawByProduct={productWithdrawalReport(wsR)} />;
   }
 
   const pdf = async () => { if (!exportRef.current) throw new Error('no document'); return elementToPdfBlob(exportRef.current.firstElementChild as HTMLElement); };
@@ -609,10 +632,13 @@ function reportFilterLabel(f: ReportFilter) {
   return parts.join(' · ') + ` · صدر في ${ltr(today())}`;
 }
 
-function ReportsTab({ consignments, onPrint }: { consignments: Consignment[]; onPrint: (f: ReportFilter) => void }) {
+function ReportsTab({ consignments, withdrawals, onPrint }: { consignments: Consignment[]; withdrawals: CnInvoice[]; onPrint: (f: ReportFilter) => void }) {
   const [f, setF] = useState<ReportFilter>({ customer: ALL, from: '', to: '' });
-  const customers = [...new Set(consignments.map(c => c.customerName))];
+  const customers = [...new Set([...consignments.map(c => c.customerName), ...withdrawals.map(w => w.customerName)])];
   const cs = filterConsignments(consignments, f).sort((a, b) => b.seq - a.seq);
+  const ws = filterWithdrawals(withdrawals, f).sort((a, b) => b.seq - a.seq);
+  const wTotals = withdrawalTotals(ws);
+  const wByProduct = productWithdrawalReport(ws);
   const totals = sectionTotals(cs);
   const byProduct = productReport(cs);
   const th = 'py-2 px-2 text-center font-bold whitespace-nowrap';
@@ -630,9 +656,9 @@ function ReportsTab({ consignments, onPrint }: { consignments: Consignment[]; on
         </Field>
         <Field label="من تاريخ"><input type="date" value={f.from} onChange={e => setF({ ...f, from: e.target.value })} className="cn-input" /></Field>
         <Field label="إلى تاريخ"><input type="date" value={f.to} onChange={e => setF({ ...f, to: e.target.value })} className="cn-input" /></Field>
-        <button onClick={() => onPrint(f)} disabled={!cs.length} className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-700 disabled:opacity-50 text-white font-bold text-sm cursor-pointer" data-testid="cn-report-print"><Printer size={16} /> طباعة / تصدير التقرير</button>
+        <button onClick={() => onPrint(f)} disabled={!cs.length && !ws.length} className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-teal-700 disabled:opacity-50 text-white font-bold text-sm cursor-pointer" data-testid="cn-report-print"><Printer size={16} /> طباعة / تصدير التقرير</button>
       </div>
-      <TotalsCards totals={totals} />
+      <TotalsCards totals={totals} standalone={wTotals} />
       {!cs.length ? <EmptyCard text="لا توجد تصريفات ضمن هذا الفلتر." /> : (
         <div className="grid gap-4 xl:grid-cols-2">
           <div className="bg-white border border-hayat-border/60 rounded-2xl p-3 shadow-hayat min-w-0">
@@ -654,6 +680,146 @@ function ReportsTab({ consignments, onPrint }: { consignments: Consignment[]; on
           </div>
         </div>
       )}
+      {ws.length > 0 && (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <div className="bg-white border border-amber-200 rounded-2xl p-3 shadow-hayat min-w-0">
+            <h3 className="font-bold text-sm text-amber-800 mb-2">السحب / المرتجع المستقل (غير مرتبط بتصريف)</h3>
+            <div className="overflow-x-auto"><table className="w-full text-xs" data-testid="cn-report-withdrawals">
+              <thead><tr className="bg-amber-500 text-white"><th className={th}>رقم السحب</th><th className={th}>العميل</th><th className={th}>التاريخ</th><th className={th}>المسحوب</th><th className={th}>قيمته</th></tr></thead>
+              <tbody>
+                {ws.map((w, i) => <tr key={w.id} className={i % 2 ? 'bg-amber-50/60' : ''}><td className={td} dir="ltr">{w.number}</td><td className={td}>{w.customerName}</td><td className={td}>{w.date}</td><td className={td}>{w.totalQty}</td><td className={td}>{formatSar(w.totalAmount)}</td></tr>)}
+                <tr className="bg-amber-500 text-white font-bold"><td className={td} colSpan={3}>إجمالي السحب المستقل</td><td className={td}>{wTotals.qty}</td><td className={td} data-testid="cn-report-withdraw-total">{formatSar(wTotals.amount)}</td></tr>
+              </tbody>
+            </table></div>
+          </div>
+          <div className="bg-white border border-amber-200 rounded-2xl p-3 shadow-hayat min-w-0">
+            <h3 className="font-bold text-sm text-amber-800 mb-2">السحب المستقل حسب المنتج</h3>
+            <div className="overflow-x-auto"><table className="w-full text-xs">
+              <thead><tr className="bg-amber-500 text-white"><th className={th}>المنتج</th><th className={th}>باركود</th><th className={th}>المسحوب</th><th className={th}>قيمته</th></tr></thead>
+              <tbody>{wByProduct.map((r, i) => <tr key={r.productId} className={i % 2 ? 'bg-amber-50/60' : ''}><td className={`${td} font-bold`}>{r.name}</td><td className={`${td} font-mono`} dir="ltr">{r.barcode}</td><td className={td}>{r.qty}</td><td className={td}>{formatSar(r.amount)}</td></tr>)}</tbody>
+            </table></div>
+          </div>
+        </div>
+      )}
     </div>
+  );
+}
+
+function WithdrawalList({ withdrawals, onOpen, onDelete }: { withdrawals: CnInvoice[]; onOpen: (i: CnInvoice) => void; onDelete: (i: CnInvoice) => void }) {
+  return (
+    <div className="mt-4 bg-white border border-amber-200 rounded-2xl p-3 shadow-hayat" data-testid="cn-withdraw-list">
+      <h4 className="font-bold text-sm text-amber-800 mb-2 flex items-center gap-1.5"><PackageMinus size={16} /> سحب / مرتجع مستقل</h4>
+      <ul className="space-y-1.5">
+        {withdrawals.map(w => (
+          <li key={w.id} className="flex items-center justify-between gap-2 border border-amber-100 rounded-xl px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-sm font-bold truncate">{w.customerName}</div>
+              <div className="text-[11px] text-slate-500 font-semibold"><span dir="ltr">{w.number}</span> · {w.date} · {w.totalQty} قطعة · {formatSar(w.totalAmount)}</div>
+            </div>
+            <div className="flex gap-1 shrink-0">
+              <button onClick={() => onOpen(w)} className="text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 cursor-pointer" data-testid="cn-view-withdraw">عرض</button>
+              <button onClick={() => onDelete(w)} className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer" aria-label="حذف السحب"><Trash2 size={15} /></button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Standalone withdrawal: goods placed at a customer before the system existed, so no delivery invoice caps it. */
+function WithdrawalModal({ products, customers, store, run, setToast, onClose, onSubmit }: {
+  products: CnProduct[]; customers: string[]; store: ConsignmentStore; run: any; setToast: (s: string) => void;
+  onClose: () => void; onSubmit: (i: WithdrawalInput) => Promise<any>;
+}) {
+  const [customerName, setCustomer] = useState(DEFAULT_CUSTOMER);
+  const [date, setDate] = useState(today());
+  const [notes, setNotes] = useState('');
+  const [qty, setQty] = useState<Record<string, string>>({});
+  const [q, setQ] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [np, setNp] = useState<{ name: string; description: string; price: string } | null>(null);
+  const picked = products.filter(p => Number(qty[p.id]) > 0);
+  const allPicked = products.length > 0 && products.every(p => qty[p.id] !== undefined);
+  const totalQty = picked.reduce((s, p) => s + Number(qty[p.id]), 0);
+  const totalAmount = picked.reduce((s, p) => s + Number(qty[p.id]) * p.price, 0);
+  const shown = products.filter(p => !q || p.name.includes(q) || p.barcode.includes(q));
+  const bad = Object.values(qty).some(v => v !== '' && (!Number.isInteger(Number(v)) || Number(v) < 0));
+  const toggle = (id: string) => setQty(prev => { const n = { ...prev }; if (n[id] !== undefined) delete n[id]; else n[id] = '1'; return n; });
+  const toggleAll = () => setQty(allPicked ? {} : Object.fromEntries(products.map(p => [p.id, qty[p.id] ?? '1'])));
+
+  const addNew = async () => {
+    if (!np || busy) return;
+    setBusy(true);
+    await run(() => store.addProduct({ name: np.name, description: np.description, price: Number(np.price) }), (p: CnProduct) => {
+      setQty(prev => ({ ...prev, [p.id]: '1' }));
+      setNp(null);
+      setToast(`أُضيف «${p.name}» بالباركود ${p.barcode}`);
+    });
+    setBusy(false);
+  };
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true);
+    await onSubmit({ customerName, date, notes, items: products.filter(p => qty[p.id] !== undefined).map(p => ({ productId: p.id, qty: Number(qty[p.id]) })) });
+    setBusy(false);
+  };
+
+  return (
+    <Modal title="سحب / مرتجع مستقل" onClose={onClose} wide testId="cn-withdraw-modal"
+      footer={
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-bold text-slate-700">المسحوب: <span data-testid="cn-withdraw-total-qty">{totalQty}</span> قطعة · <span className="text-amber-700">{formatSar(totalAmount)}</span></div>
+          <div className="flex gap-2">
+            <button onClick={onClose} className="px-4 py-2.5 rounded-xl bg-slate-100 font-bold text-sm cursor-pointer">إلغاء</button>
+            <button onClick={submit} disabled={busy || !picked.length || bad} className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-sm cursor-pointer" data-testid="cn-withdraw-submit">إصدار فاتورة السحب</button>
+          </div>
+        </div>
+      }>
+      <p className="text-xs font-semibold text-slate-600 mb-3">لبضاعة كانت عند العميل من قبل ولم تُسجَّل في النظام: غير مرتبط بفاتورة تسليم ولا يُقيَّد بكمية مسلَّمة. اختر المنتجات أو أضف منتجاً جديداً، وسيأخذ باركوده التالي تلقائياً.</p>
+      <div className="grid gap-3 sm:grid-cols-3 mb-3">
+        <Field label="العميل">
+          <input list="cn-w-customers" value={customerName} onChange={e => setCustomer(e.target.value)} className="cn-input" data-testid="cn-withdraw-customer" />
+          <datalist id="cn-w-customers">{customers.map(c => <option key={c} value={c} />)}</datalist>
+        </Field>
+        <Field label="تاريخ السحب"><input type="date" value={date} onChange={e => setDate(e.target.value)} className="cn-input" /></Field>
+        <Field label="ملاحظات"><input value={notes} onChange={e => setNotes(e.target.value)} className="cn-input" placeholder="اختياري" /></Field>
+      </div>
+      {np ? (
+        <div className="border border-amber-300 bg-amber-50/50 rounded-xl p-3 mb-3 grid gap-2 sm:grid-cols-[1fr_1fr_110px_auto] items-end" data-testid="cn-withdraw-newproduct">
+          <Field label="اسم المنتج الجديد"><input value={np.name} onChange={e => setNp({ ...np, name: e.target.value })} className="cn-input" data-testid="cn-wnp-name" /></Field>
+          <Field label="الوصف"><input value={np.description} onChange={e => setNp({ ...np, description: e.target.value })} className="cn-input" placeholder="اختياري" data-testid="cn-wnp-desc" /></Field>
+          <Field label="سعر البيع"><input type="number" inputMode="decimal" min="0" step="0.01" value={np.price} onChange={e => setNp({ ...np, price: e.target.value })} className="cn-input" data-testid="cn-wnp-price" /></Field>
+          <div className="flex gap-2">
+            <button onClick={addNew} disabled={busy || !np.name.trim() || np.price === ''} className="px-3 py-2.5 rounded-xl bg-teal-700 disabled:opacity-50 text-white font-bold text-xs cursor-pointer" data-testid="cn-wnp-add">إضافة + باركود</button>
+            <button onClick={() => setNp(null)} className="px-3 py-2.5 rounded-xl bg-slate-100 font-bold text-xs cursor-pointer">إلغاء</button>
+          </div>
+        </div>
+      ) : (
+        <button onClick={() => setNp({ name: '', description: '', price: '' })} className="mb-3 inline-flex items-center gap-1.5 text-xs font-bold px-3 py-2 rounded-xl bg-teal-50 text-teal-800 cursor-pointer" data-testid="cn-withdraw-addproduct"><Plus size={15} /> منتج جديد غير موجود</button>
+      )}
+      {products.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3 mb-2">
+          <label className="inline-flex items-center gap-2 text-sm font-bold cursor-pointer"><input type="checkbox" checked={allPicked} onChange={toggleAll} className="w-4 h-4 accent-amber-600" data-testid="cn-withdraw-all" /> الجميع</label>
+          <div className="relative flex-1 min-w-[160px]"><Search size={15} className="absolute right-3 top-2.5 text-slate-400" /><input value={q} onChange={e => setQ(e.target.value)} placeholder="بحث بالاسم أو الباركود" className="cn-input !pr-9 !py-2" /></div>
+        </div>
+      )}
+      <ul className="grid gap-2 md:grid-cols-2">
+        {shown.map(p => {
+          const on = qty[p.id] !== undefined;
+          return (
+            <li key={p.id} className={`flex items-center gap-2 border rounded-xl p-2.5 ${on ? 'border-amber-400 bg-amber-50/40' : 'border-hayat-border/60'}`} data-testid="cn-withdraw-row">
+              <input type="checkbox" checked={on} onChange={() => toggle(p.id)} className="w-4 h-4 accent-amber-600 shrink-0" aria-label={`اختيار ${p.name}`} />
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold truncate">{p.name}</div>
+                <div className="text-[11px] text-slate-500"><span dir="ltr" className="font-mono">{p.barcode}</span> · {formatSar(p.price)}</div>
+              </div>
+              <input type="number" inputMode="numeric" min="1" step="1" value={qty[p.id] ?? ''} placeholder="العدد" disabled={!on}
+                onChange={e => setQty({ ...qty, [p.id]: e.target.value })} className="cn-input !w-20 !py-1.5 text-center" aria-label={`عدد ${p.name}`} data-testid="cn-withdraw-qty" />
+            </li>
+          );
+        })}
+      </ul>
+    </Modal>
   );
 }
