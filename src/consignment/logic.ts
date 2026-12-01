@@ -67,6 +67,9 @@ export interface Consignment {
   notes: string;
   lines: CnLine[];
   lastInvoiceId: string;
+  /** Bumped on every in-place invoice edit; the edited invoice carries the same value (rules tie the two writes). */
+  editRev?: number;
+  lastEditInvoiceId?: string;
   userId: string;
   createdByEmail?: string;
   createdAt?: any;
@@ -101,6 +104,10 @@ export interface CnInvoice {
   lines: CnInvoiceLine[];
   totalQty: number;
   totalAmount: number;
+  editRev?: number;
+  updatedBy?: string;
+  /** Previous versions (newest last, at most EDIT_HISTORY_MAX). */
+  editHistory?: CnInvoiceEdit[];
   userId: string;
   createdByEmail?: string;
   createdAt?: any;
@@ -337,4 +344,73 @@ export function productWithdrawalReport(ws: CnInvoice[]): ProductWithdrawRow[] {
     r.qty += l.qty; r.amount += l.qty * l.price; r.documents += 1;
   }
   return [...map.values()].map(r => ({ ...r, amount: round2(r.amount) })).sort((a, b) => b.amount - a.amount || a.barcode.localeCompare(b.barcode));
+}
+
+/* ------------------------------ editing an existing invoice in place ------------------------------ */
+
+export const EDIT_HISTORY_MAX = 10;
+export interface CnInvoiceEdit { at: string; by: string; date: string; notes: string; lines: CnInvoiceLine[]; totalQty: number; totalAmount: number }
+export interface InvoiceEditInput { date: string; notes?: string; items: { productId: string; qty: number; price: number }[] }
+export const isEditableInvoice = (inv: Pick<CnInvoice, 'type'>) => inv.type === 'delivery' || inv.type === 'sold';
+
+/**
+ * New consignment lines + invoice lines after editing a delivery or sold invoice (same number).
+ * Delivery: sets delivered qty and price per product, can add products or remove unsold ones.
+ * Sold: changes how many of each delivered product this invoice sold (and its price).
+ * Price is one per product per consignment, so a price edit updates the consignment line too.
+ * Always keeps sold + returned <= delivered for every product.
+ */
+export function applyInvoiceEdit(c: Consignment, inv: CnInvoice, products: CnProduct[], input: InvoiceEditInput): { lines: CnLine[]; invoiceLines: CnInvoiceLine[] } {
+  if (!isEditableInvoice(inv)) throw new CnValidationError('هذا النوع من الفواتير لا يُعدَّل');
+  if (inv.consignmentId !== c.id) throw new CnValidationError('الفاتورة لا تخص هذا التصريف');
+  const errs: string[] = [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date || '')) errs.push('التاريخ غير صحيح');
+  const seen = new Set<string>();
+  const items = new Map<string, { qty: number; price: number }>();
+  for (const it of input.items) {
+    const nm = c.lines.find(l => l.productId === it.productId)?.name || products.find(p => p.id === it.productId)?.name || 'منتج';
+    if (seen.has(it.productId)) { errs.push(`المنتج مكرر: ${nm}`); continue; }
+    seen.add(it.productId);
+    if (!Number.isInteger(it.qty) || it.qty < 0) { errs.push(`كمية غير صحيحة: ${nm}`); continue; }
+    if (!Number.isFinite(it.price) || it.price < 0) { errs.push(`سعر غير صحيح: ${nm}`); continue; }
+    if (it.qty > 0) items.set(it.productId, { qty: it.qty, price: round2(it.price) });
+  }
+  if (!items.size) errs.push('الفاتورة تحتاج منتجاً واحداً على الأقل بكمية');
+  if (errs.length) throw new CnValidationError(errs[0], errs);
+
+  let lines: CnLine[];
+  if (inv.type === 'delivery') {
+    lines = [];
+    for (const l of c.lines) {
+      const it = items.get(l.productId);
+      const used = l.sold + l.returned;
+      if (!it) { if (used > 0) errs.push(`${l.name}: لا يمكن حذفه، مباع/مرجع منه ${used}`); continue; }
+      if (it.qty < used) errs.push(`${l.name}: الكمية المسلَّمة لا تقل عن المباع + المرجع (${used})`);
+      lines.push({ ...l, delivered: it.qty, price: it.price });
+    }
+    for (const [pid, it] of items) {
+      if (c.lines.some(l => l.productId === pid)) continue;
+      const p = products.find(x => x.id === pid);
+      if (!p) { errs.push('منتج غير موجود'); continue; }
+      lines.push({ productId: p.id, barcode: p.barcode, name: p.name, description: p.description || '', ...enNames(p), price: it.price, delivered: it.qty, sold: 0, returned: 0 });
+    }
+  } else {
+    const before = new Map(inv.lines.map(l => [l.productId, l.qty]));
+    for (const pid of items.keys()) if (!c.lines.some(l => l.productId === pid)) errs.push('المنتج غير موجود في هذا التصريف');
+    lines = c.lines.map(l => {
+      const it = items.get(l.productId);
+      const sold = l.sold - (before.get(l.productId) || 0) + (it?.qty || 0);
+      const free = l.delivered - (l.sold - (before.get(l.productId) || 0)) - l.returned;
+      if (sold + l.returned > l.delivered) errs.push(`${l.name}: المتاح للبيع ${free} فقط`);
+      return { ...l, sold, price: it ? it.price : l.price };
+    });
+  }
+  if (errs.length) throw new CnValidationError(errs[0], errs);
+  const qty: Record<string, number> = {};
+  for (const [pid, it] of items) qty[pid] = it.qty;
+  return { lines, invoiceLines: buildInvoiceLines(lines, inv.type, qty) };
+}
+
+export function historyEntry(inv: CnInvoice, by: string, at: string): CnInvoiceEdit {
+  return { at, by, date: inv.date, notes: inv.notes || '', lines: inv.lines, totalQty: inv.totalQty, totalAmount: inv.totalAmount };
 }

@@ -14,6 +14,7 @@ import { barcodeBody, barcodeForSeq, nextFreeSeq } from './barcode.ts';
 import {
   applyMovement, buildDeliveryLines, buildWithdrawalLines, buildInvoiceLines, CnValidationError, formatDocNumber, invoiceTotals, round2, validateProductInput,
   type CnCounterName, type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type DeliveryInput, type MovementInput, type WithdrawalInput,
+  applyInvoiceEdit, historyEntry, EDIT_HISTORY_MAX, type InvoiceEditInput,
 } from './logic.ts';
 
 export const CN_COLLECTIONS = {
@@ -44,6 +45,8 @@ export interface ConsignmentStore {
   deleteConsignment(id: string): Promise<void>;
   /** Standalone withdrawal (سحب / مرتجع مستقل), not tied to a consignment and not capped by a delivery. */
   createWithdrawal(input: WithdrawalInput): Promise<CnInvoice>;
+  /** Edits an existing delivery or sold invoice in place (same number) and its consignment, atomically. */
+  editInvoice(invoiceId: string, input: InvoiceEditInput): Promise<CnInvoice>;
   deleteWithdrawal(id: string): Promise<void>;
 }
 
@@ -195,6 +198,36 @@ export function createFirestoreStore(db: Firestore, user: CnUser): ConsignmentSt
       });
     },
 
+    async editInvoice(invoiceId, input) {
+      return runWithRetry(db, async tx => {
+        const iRef = doc(db, CN_COLLECTIONS.invoices, invoiceId);
+        const iSnap = await tx.get(iRef);
+        if (!iSnap.exists()) throw new CnValidationError('الفاتورة غير موجودة');
+        const inv = { ...(iSnap.data() as any), id: iSnap.id } as CnInvoice;
+        const cRef = doc(db, CN_COLLECTIONS.consignments, inv.consignmentId || '-');
+        const cSnap = await tx.get(cRef);
+        if (!cSnap.exists()) throw new CnValidationError('التصريف غير موجود');
+        const c = { ...(cSnap.data() as any), id: cSnap.id } as Consignment;
+        const added = input.items.filter(it => it.qty > 0 && !c.lines.some(l => l.productId === it.productId)).map(it => it.productId);
+        const products: CnProduct[] = [];
+        for (const pid of inv.type === 'delivery' ? added : []) {
+          const ps = await tx.get(doc(db, CN_COLLECTIONS.products, pid));
+          if (ps.exists()) products.push({ ...(ps.data() as any), id: ps.id });
+        }
+        const { lines, invoiceLines } = applyInvoiceEdit(c, inv, products, input); // validated against the server copy
+        const editRev = (c.editRev || 0) + 1;
+        const by = user.email || user.uid;
+        const patch = {
+          lines: invoiceLines, ...invoiceTotals(invoiceLines), date: input.date, notes: (input.notes || '').trim(),
+          editRev, updatedBy: by,
+          editHistory: [...(inv.editHistory || []), historyEntry(inv, by, new Date().toISOString())].slice(-EDIT_HISTORY_MAX),
+        };
+        tx.update(cRef, { lines, editRev, lastEditInvoiceId: inv.id, updatedBy: by, updatedAt: serverTimestamp(), ...(inv.type === 'delivery' ? { date: input.date } : {}) });
+        tx.update(iRef, { ...patch, updatedAt: serverTimestamp() });
+        return { ...inv, ...patch } as CnInvoice;
+      });
+    },
+
     async createWithdrawal(input) {
       return runWithRetry(db, async tx => {
         const ids = [...new Set(input.items.filter(i => i.qty).map(i => i.productId))];
@@ -328,6 +361,21 @@ export function createLocalStore(user: CnUser, storage: Storage = localStorage):
       s.invoices.push(invoice);
       save(s);
       return invoice;
+    },
+    async editInvoice(invoiceId, input) {
+      const s = snapshot();
+      const inv = s.invoices.find(i => i.id === invoiceId);
+      if (!inv) throw new CnValidationError('الفاتورة غير موجودة');
+      const c = s.consignments.find(x => x.id === inv.consignmentId);
+      if (!c) throw new CnValidationError('التصريف غير موجود');
+      const { lines, invoiceLines } = applyInvoiceEdit(c, inv, s.products, input);
+      const by = user.email || user.uid;
+      const editRev = (c.editRev || 0) + 1;
+      inv.editHistory = [...(inv.editHistory || []), historyEntry(inv, by, new Date().toISOString())].slice(-EDIT_HISTORY_MAX);
+      Object.assign(inv, { lines: invoiceLines, ...invoiceTotals(invoiceLines), date: input.date, notes: (input.notes || '').trim(), editRev, updatedBy: by, updatedAt: now() });
+      Object.assign(c, { lines, editRev, lastEditInvoiceId: inv.id, updatedBy: by, updatedAt: now() }, inv.type === 'delivery' ? { date: input.date } : {});
+      save(s);
+      return { ...inv };
     },
     async createWithdrawal(input) {
       const s = snapshot();

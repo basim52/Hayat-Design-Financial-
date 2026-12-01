@@ -27,6 +27,7 @@ service cloud.firestore {
     function cnPriorLast(name) { return exists(cnCounter(name)) ? get(cnCounter(name)).data.last : 0; }
     function cnTakesNext(name, seq) { return seq is int && getAfter(cnCounter(name)).data.last == seq && cnPriorLast(name) == seq - 1; }
     function cnConsignment(id) { return /databases/$(database)/documents/consignments/$(id); }
+    function cnInvoice(id) { return /databases/$(database)/documents/consignmentInvoices/$(id); }
 
     match /consignmentCounters/{name} {
       allow read: if sharedLedger();
@@ -65,6 +66,16 @@ service cloud.firestore {
         && request.resource.data.lastInvoiceId != resource.data.lastInvoiceId
         && existsAfter(/databases/$(database)/documents/consignmentInvoices/$(request.resource.data.lastInvoiceId))
         && !exists(/databases/$(database)/documents/consignmentInvoices/$(request.resource.data.lastInvoiceId));
+      // Editing an existing delivery/sold invoice in place: quantities change only together with that
+      // invoice, both stamped with the same new editRev (old docs without editRev count as 0).
+      allow update: if sharedLedger() && keepsCreator()
+        && request.resource.data.seq == resource.data.seq && request.resource.data.number == resource.data.number
+        && request.resource.data.customerName == resource.data.customerName
+        && request.resource.data.lastInvoiceId == resource.data.lastInvoiceId
+        && request.resource.data.lines is list && request.resource.data.lines.size() > 0 && request.resource.data.lines.size() <= 400
+        && request.resource.data.editRev == resource.data.get('editRev', 0) + 1
+        && getAfter(cnInvoice(request.resource.data.lastEditInvoiceId)).data.consignmentId == id
+        && getAfter(cnInvoice(request.resource.data.lastEditInvoiceId)).data.editRev == request.resource.data.editRev;
       allow delete: if sharedLedger();
     }
     match /consignmentInvoices/{id} {
@@ -81,6 +92,16 @@ service cloud.firestore {
           && request.resource.data.lines is list && request.resource.data.lines.size() > 0 && request.resource.data.lines.size() <= 400
           && request.resource.data.customerName is string && request.resource.data.customerName.size() > 0));
       allow update: if false;
+      // In-place edit of a delivery/sold invoice (same number), only together with its consignment.
+      allow update: if sharedLedger() && resource.data.type in ['delivery', 'sold']
+        && request.resource.data.type == resource.data.type && request.resource.data.seq == resource.data.seq
+        && request.resource.data.number == resource.data.number && request.resource.data.consignmentId == resource.data.consignmentId
+        && request.resource.data.consignmentNumber == resource.data.consignmentNumber && request.resource.data.customerName == resource.data.customerName
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.lines is list && request.resource.data.lines.size() > 0 && request.resource.data.lines.size() <= 400
+        && request.resource.data.editRev == get(cnConsignment(resource.data.consignmentId)).data.get('editRev', 0) + 1
+        && getAfter(cnConsignment(resource.data.consignmentId)).data.editRev == request.resource.data.editRev
+        && getAfter(cnConsignment(resource.data.consignmentId)).data.lastEditInvoiceId == id;
       // Consignment invoices are removed only together with their consignment; a standalone withdrawal on its own.
       allow delete: if sharedLedger() && (resource.data.type == 'withdraw' || !existsAfter(cnConsignment(resource.data.consignmentId)));
     }
