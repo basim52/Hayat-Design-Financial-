@@ -334,6 +334,55 @@ for (const vp of VIEWPORTS) {
       await page.getByTestId('cn-tab-consignments').click();
     });
 
+    await check(`${vp.name}: «تعديل» an existing delivery and sold invoice in place (same number, totals recomputed)`, async () => {
+      await page.getByTestId('cn-tab-consignments').click();
+      await page.getByTestId('cn-list-item').filter({ hasText: 'CN-0001' }).click();
+      await page.getByTestId('cn-edit-delivery').waitFor();
+      await page.getByTestId('cn-edit-delivery').evaluate(e => e.scrollIntoView({ block: 'center' }));
+      await shot('14-edit-buttons');
+      await page.getByTestId('cn-edit-delivery').click();
+      await page.getByTestId('cn-edit-modal').waitFor();
+      const q0 = page.getByTestId('cn-edit-qty').first();
+      await q0.fill('0'); // sticker has sold/returned pieces → blocked
+      await page.getByTestId('cn-edit-error').waitFor();
+      assert.ok(await page.getByTestId('cn-edit-save').isDisabled());
+      await q0.fill('95');
+      await page.getByTestId('cn-edit-error').waitFor({ state: 'detached' });
+      assert.equal(await page.getByTestId('cn-edit-total').innerText(), '238 قطعة · 1,885.50 ر.س');
+      await visibleInViewport(page, '[data-testid="cn-edit-save"]');
+      await shot('15-edit-delivery-modal');
+      await page.getByTestId('cn-edit-save').click();
+      const d = page.locator('[data-testid="cn-preview"] [data-testid="cn-invoice-delivery"]');
+      await d.waitFor();
+      assert.equal(await d.getByTestId('cn-total-amount').innerText(), '1,885.50 ر.س');
+      assert.ok((await page.getByTestId('cn-preview-modal').innerText()).includes('DLV-0001'));
+      await page.getByTestId('cn-preview-modal').getByLabel('إغلاق').click();
+      assert.equal(await page.getByTestId('cn-total-delivered').first().innerText(), '1,885.50 ر.س');
+      // sold invoice: sell one fewer sticker
+      await page.getByTestId('cn-edit-sold').click();
+      const sq = page.getByTestId('cn-edit-qty').first();
+      const before = Number(await sq.inputValue());
+      await sq.fill(String(before - 1));
+      await page.getByTestId('cn-edit-save').click();
+      await page.locator('[data-testid="cn-preview"] [data-testid="cn-invoice-sold"]').waitFor();
+      assert.ok((await page.getByTestId('cn-preview-modal').innerText()).includes('SAL-0001'));
+      await page.getByTestId('cn-preview-modal').getByLabel('إغلاق').click();
+      assert.equal(await page.getByTestId('cn-total-sold').first().innerText(), '1,322.30 ر.س');
+      assert.equal(await page.getByTestId('cn-invoice-list').locator('li').count(), 3); // edited in place, no copies
+      // edits are reversible: put both back, consignment closed again with the original totals
+      await page.getByTestId('cn-edit-sold').click();
+      await page.getByTestId('cn-edit-qty').first().fill(String(before));
+      await page.getByTestId('cn-edit-save').click();
+      await page.getByTestId('cn-preview-modal').getByLabel('إغلاق').click();
+      await page.getByTestId('cn-edit-delivery').click();
+      await page.getByTestId('cn-edit-qty').first().fill('90');
+      await page.getByTestId('cn-edit-save').click();
+      await page.getByTestId('cn-preview-modal').getByLabel('إغلاق').click();
+      assert.equal(await page.getByTestId('cn-total-delivered').first().innerText(), '1,868.00 ر.س');
+      assert.equal(await page.getByTestId('cn-total-sold').first().innerText(), '1,325.80 ر.س');
+      assert.equal(await page.getByTestId('cn-total-remaining').first().innerText(), '0.00 ر.س');
+    });
+
     seededStorage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith('local_')).map(k => [k, localStorage.getItem(k)])));
   } else {
     await check(`${vp.name}: section, products, invoice usable`, async () => {
@@ -402,6 +451,23 @@ for (const vp of VIEWPORTS) {
       await visibleInViewport(page, '[data-testid="cn-new-submit"]');
       await shot('06-new-consignment');
       await page.getByTestId('cn-new-modal').getByLabel('إغلاق').click();
+    });
+
+    await check(`${vp.name}: «تعديل» button and edit modal usable`, async () => {
+      await page.getByTestId('cn-tab-consignments').click();
+      if (!vp.twoCol) await page.getByTestId('cn-list-item').filter({ hasText: 'CN-0001' }).click();
+      await page.getByTestId('cn-edit-sold').evaluate(e => e.scrollIntoView({ block: 'center' }));
+      await visibleInViewport(page, '[data-testid="cn-edit-sold"]');
+      await noPageOverflow(page);
+      await shot('14-edit-buttons');
+      await page.getByTestId('cn-edit-sold').click();
+      await page.getByTestId('cn-edit-modal').waitFor();
+      await visibleInViewport(page, '[data-testid="cn-edit-save"]');
+      await noPageOverflow(page);
+      await page.waitForTimeout(200);
+      await shot('15-edit-sold-modal');
+      await page.getByTestId('cn-edit-modal').getByLabel('إغلاق').click();
+      if (!vp.twoCol) await page.getByText('كل التصريفات').click().catch(() => {});
     });
 
     await check(`${vp.name}: header «فاتورة مبيعات» — closed consignment message, then picker defaults to مكتبة الحياة`, async () => {

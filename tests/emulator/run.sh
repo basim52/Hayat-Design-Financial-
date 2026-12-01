@@ -5,4 +5,4 @@ set -euo pipefail
 cd "$(dirname "$0")"
 cp ../../firestore.rules .rules-under-test.rules  # the emulator only reads rules inside this folder
 npx -y firebase-tools@14 emulators:exec --only firestore --project demo-hayat \
-  "node --test --test-concurrency=1 rules.test.ts store-firestore.test.ts legacy.test.ts"
+  "node --test --test-concurrency=1 rules.test.ts store-firestore.test.ts legacy.test.ts edit.test.ts"

@@ -16,7 +16,7 @@ import { elementToPdfBlob, downloadBlob, printMountedDocument, shareOrDownloadPd
 import { createFirestoreStore, createLocalStore, type CnState, type ConsignmentStore } from './store';
 import {
   CnValidationError, consignmentStatus, consignmentTotals, DEFAULT_CUSTOMER, filterConsignments, formatSar, INVOICE_LABELS,
-  productReport, productSortKey, remaining, sectionTotals, validateMovement, filterWithdrawals, withdrawalTotals, productWithdrawalReport,
+  productReport, productSortKey, remaining, applyInvoiceEdit, isEditableInvoice, type InvoiceEditInput, sectionTotals, validateMovement, filterWithdrawals, withdrawalTotals, productWithdrawalReport,
   type CnInvoice, type CnMovementType, type CnProduct, type Consignment, type CnTotals, type QtyAmount, type WithdrawalInput,
 } from './logic';
 
@@ -46,6 +46,7 @@ export default function ConsignmentView({ user, services, settings }: { user: an
   const [showNew, setShowNew] = useState(false);
   const [showWithdraw, setShowWithdraw] = useState(false);
   const [pickSold, setPickSold] = useState<Consignment[] | null>(null);
+  const [editInv, setEditInv] = useState<string | null>(null);
   const [movement, setMovement] = useState<{ consignmentId: string; type: CnMovementType } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const storeName = settings?.storeName || 'حياة ديزاين';
@@ -163,7 +164,7 @@ export default function ConsignmentView({ user, services, settings }: { user: an
               <div className={`${mobileDetail ? '' : 'hidden lg:block'}`}>
                 {selected ? (
                   <ConsignmentDetail c={selected} invoices={state.invoices.filter(i => i.consignmentId === selected.id)}
-                    onBack={() => setMobileDetail(false)} onOpenInvoice={openInvoice}
+                    onBack={() => setMobileDetail(false)} onOpenInvoice={openInvoice} onEditInvoice={inv => setEditInv(inv.id)}
                     onMovement={type => setMovement({ consignmentId: selected.id, type })}
                     onDelete={() => setDialog({
                       isOpen: true, type: 'danger', title: 'حذف التصريف', message: `سيُحذف التصريف ${selected.number} وكل فواتيره من هذا القسم فقط. متأكد؟`,
@@ -187,6 +188,13 @@ export default function ConsignmentView({ user, services, settings }: { user: an
         <WithdrawalModal products={products} customers={customers} store={store} run={run} setToast={setToast} onClose={() => setShowWithdraw(false)}
           onSubmit={input => run(() => store.createWithdrawal(input), inv => { setShowWithdraw(false); setTab('consignments'); openInvoice(inv); })} />
       )}
+      {editInv && (() => {
+        const inv = state.invoices.find(i => i.id === editInv);
+        const c = inv && state.consignments.find(x => x.id === inv.consignmentId);
+        if (!inv || !c) return null;
+        return <EditInvoiceModal inv={inv} c={c} products={products} onClose={() => setEditInv(null)}
+          onSubmit={input => run(() => store.editInvoice(inv.id, input), () => { setEditInv(null); setToast(`تم تعديل ${inv.number}`); openInvoice(inv); })} />;
+      })()}
       {pickSold && <PickConsignmentModal open={pickSold} onClose={() => setPickSold(null)} onPick={openSoldFor} />}
       {movement && (() => {
         const c = state.consignments.find(x => x.id === movement.consignmentId);
@@ -368,8 +376,8 @@ function ConsignmentList({ consignments, selectedId, onSelect, onNew, hasProduct
   );
 }
 
-function ConsignmentDetail({ c, invoices, onBack, onOpenInvoice, onMovement, onDelete }: {
-  c: Consignment; invoices: CnInvoice[]; onBack: () => void; onOpenInvoice: (i: CnInvoice) => void; onMovement: (t: CnMovementType) => void; onDelete: () => void;
+function ConsignmentDetail({ c, invoices, onBack, onOpenInvoice, onEditInvoice, onMovement, onDelete }: {
+  c: Consignment; invoices: CnInvoice[]; onBack: () => void; onOpenInvoice: (i: CnInvoice) => void; onEditInvoice: (i: CnInvoice) => void; onMovement: (t: CnMovementType) => void; onDelete: () => void;
 }) {
   const t = consignmentTotals(c);
   const open = t.remaining.qty > 0;
@@ -422,9 +430,12 @@ function ConsignmentDetail({ c, invoices, onBack, onOpenInvoice, onMovement, onD
             <li key={inv.id} className="flex items-center justify-between gap-2 border border-hayat-border/50 rounded-xl px-3 py-2">
               <div className="min-w-0">
                 <div className="text-sm font-bold">{INVOICE_LABELS[inv.type]}</div>
-                <div className="text-[11px] text-slate-500 font-semibold"><span dir="ltr">{inv.number}</span> · {inv.date} · {inv.totalQty} قطعة · {formatSar(inv.totalAmount)}</div>
+                <div className="text-[11px] text-slate-500 font-semibold"><span dir="ltr">{inv.number}</span> · {inv.date} · {inv.totalQty} قطعة · {formatSar(inv.totalAmount)}{inv.editRev ? ' · معدَّلة' : ''}</div>
               </div>
+              <div className="flex gap-1.5 shrink-0">
+              {isEditableInvoice(inv) && <button onClick={() => onEditInvoice(inv)} className="text-xs font-bold px-3 py-1.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100 cursor-pointer inline-flex items-center gap-1" data-testid={`cn-edit-${inv.type}`}><Edit size={13} /> تعديل</button>}
               <button onClick={() => onOpenInvoice(inv)} className="shrink-0 text-xs font-bold px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 cursor-pointer" data-testid={`cn-view-${inv.type}`}>عرض</button>
+              </div>
             </li>
           ))}
         </ul>
@@ -586,6 +597,78 @@ function MovementModal({ c, type, onClose, onSubmit }: { c: Consignment; type: C
     </Modal>
   );
 }
+
+/** Edits an existing delivery or sold invoice in place: same number, consignment recalculated. */
+function EditInvoiceModal({ inv, c, products, onClose, onSubmit }: {
+  inv: CnInvoice; c: Consignment; products: CnProduct[]; onClose: () => void; onSubmit: (i: InvoiceEditInput) => Promise<any>;
+}) {
+  const isDelivery = inv.type === 'delivery';
+  const [date, setDate] = useState(inv.date);
+  const [notes, setNotes] = useState(inv.notes || '');
+  const [rows, setRows] = useState(() => inv.lines.map(l => ({ productId: l.productId, qty: String(l.qty), price: String(l.price) })));
+  const [busy, setBusy] = useState(false);
+  const nameOf = (pid: string) => c.lines.find(l => l.productId === pid)?.name || products.find(p => p.id === pid)?.name || pid;
+  const lineOf = (pid: string) => c.lines.find(l => l.productId === pid);
+  const addable = (isDelivery ? products.map(p => ({ id: p.id, name: p.name, price: p.price })) : c.lines.map(l => ({ id: l.productId, name: l.name, price: l.price })))
+    .filter(p => !rows.some(r => r.productId === p.id));
+  const input: InvoiceEditInput = { date, notes, items: rows.map(r => ({ productId: r.productId, qty: r.qty === '' ? 0 : Number(r.qty), price: r.price === '' ? NaN : Number(r.price) })) };
+  let errors: string[] = [];
+  let preview: ReturnType<typeof applyInvoiceEdit> | null = null;
+  try { preview = applyInvoiceEdit(c, inv, products, input); } catch (e: any) { errors = e?.details?.length ? e.details : [String(e?.message || e)]; }
+  const total = preview ? invoiceTotalsOf(preview.invoiceLines) : null;
+  const set = (i: number, k: 'qty' | 'price', v: string) => setRows(rows.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  return (
+    <Modal title={`تعديل ${INVOICE_LABELS[inv.type]} · ${inv.number}`} onClose={onClose} wide testId="cn-edit-modal"
+      footer={
+        <div className="space-y-2">
+          {errors.length > 0 && <div className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2" data-testid="cn-edit-error">{errors[0]}</div>}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-sm font-bold text-slate-700">الإجمالي الجديد: <span data-testid="cn-edit-total">{total ? `${total.totalQty} قطعة · ${formatSar(total.totalAmount)}` : '—'}</span></div>
+            <div className="flex gap-2">
+              <button onClick={onClose} className="px-4 py-2.5 rounded-xl bg-slate-100 font-bold text-sm cursor-pointer">إلغاء</button>
+              <button disabled={busy || !preview} onClick={async () => { setBusy(true); await onSubmit(input); setBusy(false); }}
+                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white font-bold text-sm cursor-pointer" data-testid="cn-edit-save">حفظ التعديل</button>
+            </div>
+          </div>
+        </div>
+      }>
+      <p className="text-xs font-semibold text-slate-600 mb-3">رقم الفاتورة يبقى كما هو ({inv.number})، ويُعاد حساب التصريف {c.number} تلقائياً.{isDelivery ? ' لا تقل الكمية المسلَّمة عن المباع + المرجع.' : ' لا تزيد الكمية عن المتاح للبيع.'}</p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+        <Field label="التاريخ"><input type="date" value={date} onChange={e => setDate(e.target.value)} className="cn-input" data-testid="cn-edit-date" /></Field>
+        <Field label="ملاحظات"><input value={notes} onChange={e => setNotes(e.target.value)} className="cn-input" placeholder="اختياري" /></Field>
+      </div>
+      <ul className="space-y-2" data-testid="cn-edit-rows">
+        {rows.map((r, i) => {
+          const l = lineOf(r.productId);
+          const hint = l ? (isDelivery ? `مباع ${l.sold} · مرجع ${l.returned}` : `مسلَّم ${l.delivered} · مرجع ${l.returned}`) : 'منتج جديد';
+          return (
+            <li key={r.productId} className="flex flex-wrap sm:flex-nowrap items-center gap-2 border border-hayat-border/60 rounded-xl p-2.5" data-testid="cn-edit-row">
+              <div className="min-w-0 flex-1 basis-full sm:basis-auto">
+                <div className="font-bold text-sm truncate">{nameOf(r.productId)}</div>
+                <div className="text-[11px] text-slate-500">{hint}</div>
+              </div>
+              <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1">العدد
+                <input type="number" inputMode="numeric" min="0" step="1" value={r.qty} onChange={e => set(i, 'qty', e.target.value)} className="cn-input !w-20 !py-1.5 text-center" data-testid="cn-edit-qty" /></label>
+              <label className="text-[11px] font-bold text-slate-500 flex items-center gap-1">السعر
+                <input type="number" inputMode="decimal" min="0" step="0.01" value={r.price} onChange={e => set(i, 'price', e.target.value)} className="cn-input !w-24 !py-1.5 text-center" data-testid="cn-edit-price" /></label>
+              <button onClick={() => setRows(rows.filter((_, j) => j !== i))} className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer" aria-label={`حذف ${nameOf(r.productId)}`} data-testid="cn-edit-remove"><Trash2 size={15} /></button>
+            </li>
+          );
+        })}
+      </ul>
+      {addable.length > 0 && (
+        <div className="mt-3 flex items-center gap-2">
+          <select className="cn-input flex-1" defaultValue="" onChange={e => { const p = addable.find(x => x.id === e.target.value); if (p) setRows([...rows, { productId: p.id, qty: '1', price: String(p.price) }]); e.target.value = ''; }} data-testid="cn-edit-add">
+            <option value="">+ إضافة منتج للفاتورة…</option>
+            {addable.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+const invoiceTotalsOf = (lines: { qty: number; price: number }[]) => ({ totalQty: lines.reduce((s, l) => s + l.qty, 0), totalAmount: Math.round(lines.reduce((s, l) => s + l.qty * l.price, 0) * 100) / 100 });
 
 /** Picks which open consignment the header «فاتورة مبيعات» is for (default: latest for مكتبة الحياة). */
 function PickConsignmentModal({ open, onClose, onPick }: { open: Consignment[]; onClose: () => void; onPick: (c: Consignment) => void }) {
