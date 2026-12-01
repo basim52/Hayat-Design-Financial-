@@ -71,9 +71,25 @@ for (const vp of VIEWPORTS) {
   await enterSection(page, vp);
   const shot = (n, opts = {}) => page.screenshot({ path: `${OUT}/${vp.name}-${n}.png`, ...opts });
 
+  /** Header buttons: all visible on screen at the top of the page, no sideways scroll. */
+  async function headerButtonsVisible(page) {
+    await page.evaluate(() => { window.scrollTo(0, 0); document.querySelectorAll('*').forEach(e => { if (e.scrollTop) e.scrollTop = 0; }); });
+    for (const b of ['cn-new-btn', 'cn-quick-sold-btn', 'cn-withdraw-btn']) await visibleInViewport(page, `[data-testid="${b}"]`);
+    await noPageOverflow(page);
+  }
+
   if (!seededStorage) {
     const otherBefore = await page.evaluate(() => Object.fromEntries(['local_revenues', 'local_expenses', 'local_budgets', 'local_wastes', 'local_invoices'].map(k => [k, localStorage.getItem(k)])));
     await shot('01-empty');
+    await check(`${vp.name}: header «فاتورة مبيعات» with no open consignment points to «تصريف جديد»`, async () => {
+      await headerButtonsVisible(page);
+      await page.getByTestId('cn-quick-sold-btn').click();
+      await page.getByText('لا يوجد تصريف مفتوح').waitFor();
+      await page.getByRole('button', { name: 'إضافة منتجات', exact: true }).last().waitFor();
+      await shot('01b-sold-no-consignment');
+      await page.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+      await page.getByText('لا يوجد تصريف مفتوح').waitFor({ state: 'detached' });
+    });
 
     await check(`${vp.name}: add 6 products, each gets the next EAN-13 barcode`, async () => {
       await page.getByTestId('cn-tab-products').click();
@@ -141,6 +157,16 @@ for (const vp of VIEWPORTS) {
       const a = await page.getByTestId('cn-list').boundingBox();
       const b = await page.getByTestId('cn-detail').boundingBox();
       assert.ok(a && b && Math.abs(a.y - b.y) < 40 && (a.x > b.x + b.width - 5 || b.x > a.x + a.width - 5), `${JSON.stringify(a)} ${JSON.stringify(b)}`);
+    });
+
+    await check(`${vp.name}: header «فاتورة مبيعات» opens the sold form directly when one consignment is open`, async () => {
+      await headerButtonsVisible(page);
+      await shot('05a-header-sold-button');
+      await page.getByTestId('cn-quick-sold-btn').click();
+      await page.getByTestId('cn-movement-modal').waitFor();
+      assert.ok((await page.getByTestId('cn-movement-modal').innerText()).includes('فاتورة مبيعات · CN-0001'));
+      await page.getByTestId('cn-movement-modal').getByLabel('إغلاق').click();
+      await page.getByTestId('cn-movement-modal').waitFor({ state: 'detached' });
     });
 
     await check(`${vp.name}: sold invoice; over-limit blocked`, async () => {
@@ -375,6 +401,40 @@ for (const vp of VIEWPORTS) {
       await page.getByTestId('cn-new-all').check();
       await visibleInViewport(page, '[data-testid="cn-new-submit"]');
       await shot('06-new-consignment');
+      await page.getByTestId('cn-new-modal').getByLabel('إغلاق').click();
+    });
+
+    await check(`${vp.name}: header «فاتورة مبيعات» — closed consignment message, then picker defaults to مكتبة الحياة`, async () => {
+      await headerButtonsVisible(page);
+      await shot('11-header-buttons');
+      // only CN-0001 exists and it is closed (all sold/returned)
+      await page.getByTestId('cn-quick-sold-btn').click();
+      await page.getByRole('button', { name: 'تصريف جديد', exact: true }).last().waitFor();
+      await page.getByRole('button', { name: 'إغلاق', exact: true }).last().click();
+      await page.getByText('لا يوجد تصريف مفتوح').waitFor({ state: 'detached' });
+      // two more open consignments: an older one for مكتبة الحياة, a newer one for another customer
+      await page.evaluate(() => {
+        const cs = JSON.parse(localStorage.getItem('local_consignment_consignments'));
+        const base = cs[0];
+        const mk = (seq, customerName) => ({ ...base, id: `cn-e2e-${seq}`, seq, number: `CN-${String(seq).padStart(4, '0')}`, customerName, date: '2026-12-01', lines: base.lines.map(l => ({ ...l, sold: 0, returned: 0 })) });
+        cs.push(mk(2, 'مكتبة الحياة'), mk(3, 'مكتبة أخرى'));
+        localStorage.setItem('local_consignment_consignments', JSON.stringify(cs));
+        window.dispatchEvent(new Event('consignmentLocalChanged'));
+      });
+      await page.getByTestId('cn-quick-sold-btn').click();
+      await page.getByTestId('cn-pick-sold-modal').waitFor();
+      assert.equal(await page.getByTestId('cn-pick-sold-row').count(), 2);
+      const checked = page.getByTestId('cn-pick-sold-row').filter({ has: page.locator('input:checked') });
+      assert.ok((await checked.innerText()).includes('CN-0002'), 'default should be the latest مكتبة الحياة consignment');
+      await visibleInViewport(page, '[data-testid="cn-pick-sold-continue"]');
+      await noPageOverflow(page);
+      await shot('12-pick-consignment');
+      await page.getByTestId('cn-pick-sold-continue').click();
+      await page.getByTestId('cn-movement-modal').waitFor();
+      assert.ok((await page.getByTestId('cn-movement-modal').innerText()).includes('فاتورة مبيعات · CN-0002'));
+      await page.waitForTimeout(200);
+      await shot('13-sold-form-from-header');
+      await page.getByTestId('cn-movement-modal').getByLabel('إغلاق').click();
     });
   }
   await check(`${vp.name}: no page errors`, async () => assert.deepEqual(errors, []));

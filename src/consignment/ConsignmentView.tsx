@@ -45,6 +45,7 @@ export default function ConsignmentView({ user, services, settings }: { user: an
   const [mobileDetail, setMobileDetail] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [showWithdraw, setShowWithdraw] = useState(false);
+  const [pickSold, setPickSold] = useState<Consignment[] | null>(null);
   const [movement, setMovement] = useState<{ consignmentId: string; type: CnMovementType } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const storeName = settings?.storeName || 'حياة ديزاين';
@@ -72,6 +73,30 @@ export default function ConsignmentView({ user, services, settings }: { user: an
 
   const openInvoice = (inv: CnInvoice) => setPreview({ kind: 'invoice', invoiceId: inv.id });
 
+  /** Header «فاتورة مبيعات»: straight to the sold form when one consignment is open, else pick one. */
+  const startSold = () => {
+    const open = consignments.filter(c => consignmentStatus(c) === 'open');
+    if (!open.length) {
+      setDialog({
+        isOpen: true, type: 'confirm', title: 'لا يوجد تصريف مفتوح',
+        message: products.length
+          ? 'فاتورة المبيعات تُصدر من تصريف فيه بضاعة متبقية لدى العميل. ابدأ بـ «تصريف جديد» لتسليم المنتجات أولاً.'
+          : 'أضف منتجات التصريف أولاً، ثم أنشئ «تصريف جديد»، وبعدها تقدر تصدر فاتورة المبيعات.',
+        confirmLabel: products.length ? 'تصريف جديد' : 'إضافة منتجات', cancelLabel: 'إغلاق',
+        onConfirm: () => { if (products.length) { setTab('consignments'); setShowNew(true); } else setTab('products'); },
+      });
+      return;
+    }
+    if (open.length === 1) { openSoldFor(open[0]); return; }
+    setPickSold(open);
+  };
+  const openSoldFor = (c: Consignment) => {
+    setPickSold(null);
+    setTab('consignments');
+    setSelectedId(c.id);
+    setMovement({ consignmentId: c.id, type: 'sold' });
+  };
+
   return (
     <div className="space-y-5" data-testid="consignment-section">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -79,13 +104,17 @@ export default function ConsignmentView({ user, services, settings }: { user: an
           <h2 className="text-2xl font-bold text-hayat-navy flex items-center gap-2"><Boxes className="text-teal-700" size={26} /> فواتير التصريف</h2>
           <p className="text-xs sm:text-sm font-semibold text-slate-600 mt-1">قسم مستقل: منتجاته وباركوداته وحساباته وتقاريره منفصلة عن بقية أقسام النظام.</p>
         </div>
-        <div className="flex flex-wrap gap-2 self-start sm:self-auto">
+        <div className="grid grid-cols-2 gap-2 w-full sm:flex sm:flex-wrap sm:w-auto sm:self-auto sm:justify-end" data-testid="cn-header-actions">
           <button onClick={() => { setTab('consignments'); setShowNew(true); }} disabled={!products.length}
-            className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-new-btn">
+            className="inline-flex items-center justify-center gap-2 bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-new-btn">
             <Plus size={18} /> تصريف جديد
           </button>
+          <button onClick={startSold} title="فاتورة مبيعات لتصريف مفتوح"
+            className="inline-flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-quick-sold-btn">
+            <ShoppingBag size={18} /> فاتورة مبيعات
+          </button>
           <button onClick={() => setShowWithdraw(true)} title="سحب بضاعة من العميل غير مرتبطة بفاتورة تسليم"
-            className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-withdraw-btn">
+            className="col-span-2 inline-flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm px-4 py-2.5 rounded-xl shadow-sm cursor-pointer" data-testid="cn-withdraw-btn">
             <PackageMinus size={18} /> سحب / مرتجع مستقل
           </button>
         </div>
@@ -158,6 +187,7 @@ export default function ConsignmentView({ user, services, settings }: { user: an
         <WithdrawalModal products={products} customers={customers} store={store} run={run} setToast={setToast} onClose={() => setShowWithdraw(false)}
           onSubmit={input => run(() => store.createWithdrawal(input), inv => { setShowWithdraw(false); setTab('consignments'); openInvoice(inv); })} />
       )}
+      {pickSold && <PickConsignmentModal open={pickSold} onClose={() => setPickSold(null)} onPick={openSoldFor} />}
       {movement && (() => {
         const c = state.consignments.find(x => x.id === movement.consignmentId);
         return c ? (
@@ -553,6 +583,45 @@ function MovementModal({ c, type, onClose, onSubmit }: { c: Consignment; type: C
           </tbody>
         </table>
       </div>
+    </Modal>
+  );
+}
+
+/** Picks which open consignment the header «فاتورة مبيعات» is for (default: latest for مكتبة الحياة). */
+function PickConsignmentModal({ open, onClose, onPick }: { open: Consignment[]; onClose: () => void; onPick: (c: Consignment) => void }) {
+  const sorted = [...open].sort((a, b) => b.seq - a.seq);
+  const [id, setId] = useState(() => (sorted.find(c => c.customerName === DEFAULT_CUSTOMER) || sorted[0]).id);
+  const chosen = sorted.find(c => c.id === id) || sorted[0];
+  return (
+    <Modal title="فاتورة مبيعات: اختر التصريف" onClose={onClose} testId="cn-pick-sold-modal"
+      footer={
+        <div className="flex gap-2 justify-end">
+          <button onClick={onClose} className="px-4 py-2.5 rounded-xl bg-slate-100 font-bold text-sm cursor-pointer">إلغاء</button>
+          <button onClick={() => onPick(chosen)} className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm cursor-pointer" data-testid="cn-pick-sold-continue">متابعة لفاتورة المبيعات</button>
+        </div>
+      }>
+      <p className="text-xs font-semibold text-slate-600 mb-3">التصريفات المفتوحة (فيها بضاعة متبقية لدى العميل):</p>
+      <ul className="space-y-2">
+        {sorted.map(c => {
+          const t = consignmentTotals(c);
+          const on = c.id === chosen.id;
+          return (
+            <li key={c.id}>
+              <label className={`flex items-center gap-3 border rounded-xl p-3 cursor-pointer ${on ? 'border-emerald-500 bg-emerald-50/50' : 'border-hayat-border/60'}`} data-testid="cn-pick-sold-row">
+                <input type="radio" name="cn-pick-sold" checked={on} onChange={() => setId(c.id)} className="w-4 h-4 accent-emerald-600 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-sm text-slate-900 truncate">{c.customerName}</div>
+                  <div className="text-[11px] text-slate-500" dir="ltr" style={{ textAlign: 'right' }}>{c.number} · {c.date}</div>
+                </div>
+                <div className="text-left shrink-0">
+                  <div className="text-[11px] text-slate-500">المتبقي</div>
+                  <div className="font-bold text-sm text-teal-800">{t.remaining.qty} قطعة</div>
+                </div>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
     </Modal>
   );
 }
