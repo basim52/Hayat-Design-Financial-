@@ -63,3 +63,11 @@ BASE_URL=http://127.0.0.1:4317/ npm run test:e2e   # Playwright: 1280x650, 1024x
 - Every preview (invoices, withdrawals, report, labels) has a «عربي / English» switch, and the choice is remembered. English output is LTR with English labels and «SAR 1,234.00».
 - Product names come from `nameEn`, falling back to the Arabic name.
 - «مكتبة الحياة» prints as «Al Hayat Library» and «حياة ديزاين» as «Hayat Design».
+
+## Header «فاتورة مبيعات» shortcut
+
+- A green «فاتورة مبيعات» button sits next to «تصريف جديد» and «سحب / مرتجع مستقل» in the section header. On phones the buttons sit in a two-column grid, with the withdrawal button full width.
+- If exactly one consignment is open, the button goes straight to its sold-invoice form.
+- If several are open, it shows a picker. The default choice is the most recent consignment for مكتبة الحياة, or the most recent overall when مكتبة الحياة has none.
+- If none is open, a message points to «تصريف جديد». When there are no products yet, it points to adding products first.
+- The per-consignment «فاتورة مبيعات» button is unchanged. No data or rules changes.
